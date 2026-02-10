@@ -27,6 +27,7 @@ IPAddress dns(8, 8, 8, 8);
 // ====== 2. PINY / PROGI ======
 #define ONE_WIRE_BUS D5
 #define BUZZER_PIN   D6
+#define BUTTON_PIN   D7           // Przycisk podświetlenia LCD
 #define TEMP_ALARM_THRESHOLD 75 
 
 // I2C - HD44780
@@ -36,6 +37,9 @@ IPAddress dns(8, 8, 8, 8);
 #define LCD_I2C_ADDR 0x27
 #define LCD_COLS 16
 #define LCD_ROWS 2
+
+// Timeout podświetlenia LCD
+#define LCD_BACKLIGHT_TIMEOUT 30000  // 30 sekund
 
 LiquidCrystal_I2C lcd(LCD_I2C_ADDR, LCD_COLS, LCD_ROWS); 
 
@@ -79,6 +83,16 @@ bool firstReadDone = false;
 int sensorErrorsPiec = 0;
 int sensorErrorsZas  = 0;
 int sensorErrorsPow  = 0;
+
+// ====== LCD Backlight Management ======
+bool lcdBacklightOn = false;
+unsigned long lcdBacklightStart = 0;
+
+// ====== Button Debounce (nieblokujący) ======
+bool lastButtonState = HIGH;           // Ostatni RAW odczyt
+bool stableButtonState = HIGH;         // Stabilny stan (po debounce)
+unsigned long lastDebounceTime = 0;
+const unsigned long DEBOUNCE_DELAY = 50;  // 50ms
 
 // ====== 5. WIFI STATUS TRACKING ======
 struct WiFiStatus {
@@ -308,7 +322,24 @@ void saveToHistory() {
 
 // ====== 9. WYŚWIETLACZ LCD ======
 
-// Uzupełnia string spaceami do długości N (unika "śmieć" po poprzednie wyświetleniu)
+// Włącz podświetlenie na 30 sekund
+void activateLcdBacklight() {
+  if (!lcdBacklightOn) {
+    lcd.backlight();
+    lcdBacklightOn = true;
+  }
+  lcdBacklightStart = millis();  // Reset timera przy każdym wciśnięciu
+}
+
+// Sprawdź timeout podświetlenia
+void checkLcdBacklight() {
+  if (lcdBacklightOn && (millis() - lcdBacklightStart > LCD_BACKLIGHT_TIMEOUT)) {
+    lcd.noBacklight();
+    lcdBacklightOn = false;
+  }
+}
+
+// Uzupełnia string spaceami do długości N (unika "śmieci" po poprzednim wyświetleniu)
 String padRight(String s, int len) {
   while ((int)s.length() < len) s += ' ';
   return s;
@@ -550,12 +581,16 @@ String pageHTML() {
 void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
+  
+  // Przycisk podświetlenia LCD
+  pinMode(BUTTON_PIN, INPUT_PULLUP);  // Pull-up wewnętrzny, przycisk do GND
 
   // --- LCD Init ---
   lcd.begin();
-  lcd.backlight();
+  lcd.noBacklight();  // Domyślnie wyłączone
   createLcdSymbols();
   showLcdStatus("Monitor CO", "Inicjalizacja...");
+  activateLcdBacklight();  // Włącz na start (30s)
 
   // --- WiFi ---
   WiFi.config(local_IP, gateway, subnet, dns);
@@ -633,7 +668,31 @@ void loop() {
   ESP.wdtFeed();
   server.handleClient();
   checkWiFi();
+  checkLcdBacklight();  // Sprawdź timeout podświetlenia
   yield();
+
+  // ---- PRZYCISK LCD (nieblokujący debounce) ----
+  bool reading = digitalRead(BUTTON_PIN);
+  
+  // Wykryj zmianę w RAW odczycie
+  if (reading != lastButtonState) {
+    lastDebounceTime = millis();  // Reset timera debounce
+  }
+  
+  // Sprawdź czy stan jest stabilny przez DEBOUNCE_DELAY
+  if (millis() - lastDebounceTime > DEBOUNCE_DELAY) {
+    // Stan jest stabilny - sprawdź czy się zmienił
+    if (reading != stableButtonState) {
+      stableButtonState = reading;  // Aktualizuj stabilny stan
+      
+      // Wykryj naciśnięcie (przejście HIGH → LOW)
+      if (stableButtonState == LOW) {
+        activateLcdBacklight();  // Włącz/przedłuż na 30s
+      }
+    }
+  }
+  
+  lastButtonState = reading;  // Zapisz RAW odczyt dla następnej iteracji
 
   // ---- ODCZYT + ALARM + LCD (co 2 s) ----
   static unsigned long lastCheck = 0;
