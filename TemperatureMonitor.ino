@@ -586,7 +586,8 @@ void setup() {
   pinMode(BUTTON_PIN, INPUT_PULLUP);  // Pull-up wewnętrzny, przycisk do GND
 
   // --- LCD Init ---
-  lcd.begin();
+  lcd.begin(LCD_COLS, LCD_ROWS);
+
   lcd.noBacklight();  // Domyślnie wyłączone
   createLcdSymbols();
   showLcdStatus("Monitor CO", "Inicjalizacja...");
