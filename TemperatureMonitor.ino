@@ -19,7 +19,7 @@ Skoro masz już 3 czujniki na jednej linii, przypominam o rezystorze 4.7kΩ mię
 const char* ssid = "PLAY Internet 4G LTE-DC9F2B";
 const char* password = "30DC9F2B";
 
-IPAddress local_IP(192, 168, 1, 99);
+IPAddress local_IP(192, 168, 1, 98);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
 IPAddress dns(8, 8, 8, 8);
@@ -579,6 +579,8 @@ String pageHTML() {
 
 // ====== 12. SETUP ======
 void setup() {
+  Wire.begin(SDA, SCL);
+
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
   
@@ -590,14 +592,14 @@ void setup() {
 
   lcd.noBacklight();  // Domyślnie wyłączone
   createLcdSymbols();
-  showLcdStatus("Monitor CO", "Inicjalizacja...");
+  showLcdStatus("CO Monitoring", "Initization...");
   activateLcdBacklight();  // Włącz na start (30s)
 
   // --- WiFi ---
   WiFi.config(local_IP, gateway, subnet, dns);
   WiFi.begin(ssid, password);
 
-  showLcdStatus("Łączenie WiFi...", ssid);
+  showLcdStatus("Connect WiFi...", ssid);
 
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
@@ -605,7 +607,7 @@ void setup() {
     yield();
   }
   if (WiFi.status() != WL_CONNECTED) {
-    showLcdStatus("WiFi: BRAK!", "Restart...");
+    showLcdStatus("No WiFi!", "Restart...");
     delay(2000);
     ESP.restart();
   }
@@ -615,7 +617,7 @@ void setup() {
   delay(1500);
 
   // --- NTP ---
-  showLcdStatus("Sync czasu NTP...", "");
+  showLcdStatus("Sync NTP time...", "");
   initTime();
 
   // --- Czujniki ---
