@@ -19,7 +19,13 @@ int histCount = 0;    // Liczba rekordów (max 1440)
 ```
 
 **Algorytm zapisu:**
+
+Rekordy są zapisywane zawsze — także gdy jeden lub dwa czujniki są niedostępne.
+Brakujące wartości są oznaczane sentinelem `INT8_MIN` (-128) i zwracane przez API jako `null`.
+
 ```
+newEntry.tX = isnan(lastTempX) ? INT8_MIN : round(lastTempX)
+
 IF histCount < MAX_HISTORY:
     history[histCount++] = newEntry
 ELSE:

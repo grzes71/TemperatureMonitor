@@ -302,14 +302,13 @@ void readTemperatures() {
 }
 
 void saveToHistory() {
-  if (isnan(lastTempPiec) || isnan(lastTempZas) || isnan(lastTempPow)) return;
-
+  // Partial records allowed: INT8_MIN (-128) is sentinel for missing sensor data
   Entry e;
   time_t now = time(nullptr);
-  e.ts = (now >= 100000) ? now : 0;
-  e.tPiec = (int8_t)round(lastTempPiec);
-  e.tZas  = (int8_t)round(lastTempZas);
-  e.tPow  = (int8_t)round(lastTempPow);
+  e.ts    = (now >= 100000) ? now : 0;
+  e.tPiec = isnan(lastTempPiec) ? INT8_MIN : (int8_t)round(lastTempPiec);
+  e.tZas  = isnan(lastTempZas)  ? INT8_MIN : (int8_t)round(lastTempZas);
+  e.tPow  = isnan(lastTempPow)  ? INT8_MIN : (int8_t)round(lastTempPow);
 
   if (histCount < MAX_HISTORY) {
     history[histCount++] = e;
@@ -454,12 +453,14 @@ void handleApi() {
     }
 
     char buf[256];
+    char sPiec[8], sZas[8], sPow[8];
+    if (history[idx].tPiec == INT8_MIN) strcpy(sPiec, "null"); else snprintf(sPiec, sizeof(sPiec), "%d", history[idx].tPiec);
+    if (history[idx].tZas  == INT8_MIN) strcpy(sZas,  "null"); else snprintf(sZas,  sizeof(sZas),  "%d", history[idx].tZas);
+    if (history[idx].tPow  == INT8_MIN) strcpy(sPow,  "null"); else snprintf(sPow,  sizeof(sPow),  "%d", history[idx].tPow);
     snprintf(buf, sizeof(buf),
-      "{\"ts\":%lu,\"piec\":%d,\"zasilanie\":%d,\"powrot\":%d}%s",
+      "{\"ts\":%lu,\"piec\":%s,\"zasilanie\":%s,\"powrot\":%s}%s",
       (unsigned long)history[idx].ts,
-      history[idx].tPiec,
-      history[idx].tZas,
-      history[idx].tPow,
+      sPiec, sZas, sPow,
       (i < n - 1 ? "," : "")
     );
     server.sendContent(buf);
