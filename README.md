@@ -55,6 +55,9 @@ ESP8266
 │ D6 ──────────┼──── (+) ──┐
 │ GND ─────────┼──── (-) ──┴── Buzzer
 │              │
+│ D7 ──────────┼──── (+) ──┐
+│ GND ─────────┼──── (-) ──┴── Przycisk podświetlenia LCD (NO, pull-up INPUT_PULLUP)
+│              │
 └──────────────┘
 ```
 
@@ -66,6 +69,7 @@ ESP8266
 | D2 | GPIO4 | I2C SDA (wyświetlacz) |
 | D5 | GPIO14 | 1-Wire (czujniki DS18B20) |
 | D6 | GPIO12 | Buzzer |
+| D7 | GPIO13 | Przycisk podświetlenia LCD |
 
 ---
 
@@ -200,7 +204,7 @@ Pobiera ostatnie N rekordów historii.
 
 | Parametr | Typ | Default | Max | Opis |
 |----------|-----|---------|-----|------|
-| `n` | int | 60 | 1440 | Liczba rekordów |
+| `n` | int | 60 | 1440 | Liczba rekordów; jeśli n > liczby dostępnych rekordów, zwraca tyle ile jest (clamp do histCount) |
 
 **Response** `200 application/json`:
 ```json
@@ -210,9 +214,17 @@ Pobiera ostatnie N rekordów historii.
     "piec": 65,
     "zasilanie": 55,
     "powrot": 45
+  },
+  {
+    "ts": 1736611260,
+    "piec": 66,
+    "zasilanie": null,
+    "powrot": 44
   }
 ]
 ```
+
+> Pola `piec`, `zasilanie`, `powrot` mają wartość `null`, gdy dany czujnik był niedostępny w momencie zapisu rekordu.
 
 ---
 
