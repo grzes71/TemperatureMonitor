@@ -41,9 +41,9 @@ TemperatureMonitor/
 ## ⚠️ Important Rules
 - **Nigdy nie modyfikuj adresy MAC czujników DS18B20** — są one unikalne i zweryfikowane fizycznie
 - **Buffy History** — zawsze ring buffer, nigdy nie dynamiczne allokacje (RAM = 160KB)
-- **WiFi reconnect** — Must implement 3 attempts + 2min timeout restart (znowu)
+- **WiFi reconnect** — Zawsze nieblokujący (bez pętli `while` czekających na WiFi); alarm i czujniki muszą działać bez WiFi, także od startu. 3 szybkie próby, potem co 5 min; restart dopiero po 30 min bez WiFi i nigdy w trakcie alarmu
 - **Watchdog timer** — Zawsze włączony (`ESP.wdtEnable(8000)`) + feed w loop/długich operacjach
-- **Alarm logic** — `firstReadDone` flag aby uniknąć false alarmów przy starcie
+- **Alarm logic** — awaria czujnika pieca = `sensorErrorsPiec > SENSOR_FAIL_THRESHOLD` (bez flagi `firstReadDone`, która blokowała alarm przy czujniku uszkodzonym od startu); wspólna funkcja `isAlarmActive()`
 - **CORS headers** — Zawsze dodawaj `Access-Control-Allow-Origin: *` do API responses
 - **NTP sync** — Synchronizuj czas z `pool.ntp.org` (CET timezone)
 - **One-Wire pull-up** — 4.7kΩ między D5 a 3.3V jest OBOWIĄZKOWY

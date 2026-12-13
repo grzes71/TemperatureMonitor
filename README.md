@@ -17,7 +17,7 @@ System monitoringu temperatury kotłowni centralnego ogrzewania na ESP8266 z wy�
 - **Interfejs webowy** — responsywny dashboard z wykresami (Chart.js)
 - **API RESTful** — z pełną obsługą CORS
 - **Historia 24h** — ring buffer, 1440 rekordów (1 na minutę)
-- **WiFi reconnect** — 3 próby reconnect, restart po 2 minutach
+- **WiFi reconnect** — nieblokujący, alarm i pomiary działają także bez WiFi (również od startu)
 - **Diagnostyka** — liczniki błędów czujników, status WiFi, heap monitoring
 
 ---
@@ -299,21 +299,20 @@ CORS preflight — dostępne dla wszystkich endpointów API.
 
 ### WiFi Reconnect Strategy
 
+Obsługa WiFi jest nieblokująca: `WiFi.begin()` wywoływane jest raz, a `loop()` tylko sprawdza
+`WiFi.status()`. Pomiary, buzzer, LCD i przycisk działają cały czas, także podczas łączenia.
+
 ```
-Rozłączenie wykryte
+Start bez WiFi (20s oczekiwania, pomiary i alarm działają) ──► praca offline ("No WiFi!")
+                                                                       │
+Rozłączenie wykryte (sprawdzanie co 15s) ◄─────────────────────────────┘
         │
         ▼
-  Próba 1/3 (timeout 20s)
+  Próby 1-3: WiFi.begin(), timeout 20s każda (bez blokowania pętli)
         │ FAILED
         ▼
-  Próba 2/3 (timeout 20s)
-        │ FAILED
-        ▼
-  Próba 3/3 (timeout 20s)
-        │ FAILED
-        ▼
-  Tryb przetrwania (alarm + pomiary działają!)
-        │ 2 minuty
+  Kolejna próba co 5 min + wbudowany auto-reconnect ESP8266
+        │ 30 minut bez WiFi i brak aktywnego alarmu
         ▼
   ESP.restart()
 ```
@@ -321,12 +320,13 @@ Rozłączenie wykryte
 ### Alarm Logic
 
 ```
-alarmActive = (firstReadDone && isnan(temp))   // awaria czujnika
+alarmActive = (sensorErrorsPiec > 10)          // awaria czujnika (także od startu)
            || (!isnan(temp) && temp >= 75°C)   // przegrzanie
 ```
 
-- `firstReadDone` — zapobiega fałszywemu alarmowi przy starcie (kiedy `lastTempPiec = NAN`)
 - Po 10 kolejnych błędach odczytu (~20s) → `lastTempPiec = NAN` → alarm
+- Próg 10 błędów chroni przed fałszywym alarmem przy starcie i pojedynczych błędach odczytu;
+  czujnik uszkodzony od włączenia też wywoła alarm (~22s po starcie)
 - Wyciszenie działa dla obu typów alarmu, auto-reset po 10 minutach
 
 ### Czujniki DS18B20
@@ -342,11 +342,11 @@ alarmActive = (firstReadDone && isnan(temp))   // awaria czujnika
 
 | Problem | Możliwa przyczyna | Rozwiązanie |
 |---------|-------------------|-------------|
-| ESP restartuje się co ~20s | Brak WiFi | Sprawdź SSID, hasło, zasięg (2.4GHz!) |
+| LCD: `NoWiFi`, brak dashboardu | Brak WiFi | Sprawdź SSID, hasło, zasięg (2.4GHz!). Alarm działa dalej |
 | Czujniki pokazują -127°C | `DEVICE_DISCONNECTED` | Sprawdź okablowanie, pull-up 4.7kΩ, adres |
 | Wyświetlacz ciemny | Bły adres I2C | Zmień `LCD_I2C_ADDR` na `0x3F` |
 | Wyświetlacz bez tekstu | Błędne kontrast | Fizycznie dostosuj potencjometr na modułu I2C |
-| Alarm przy starcie | — | Już naprawione (`firstReadDone`) |
+| Alarm ~20s po starcie | Czujnik pieca nie odpowiada | Sprawdź okablowanie i adres czujnika pieca |
 | Losowe NAN na czujnikach | Async + delay | Już naprawione (`setWaitForConversion(true)`) |
 | Wykres nie się ładuje | Brak internetu | Chart.js ładuje się z CDN — wymagane połączenie |
 | Heap < 20KB | Memory leak | Sprawdź uptime — może wymagać restartu |
