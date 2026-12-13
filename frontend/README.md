@@ -9,17 +9,14 @@ Aplikacja React prezentująca dane z ESP8266 przez REST API.
 
 ## Konfiguracja
 
-Adres IP urządzenia jest zdefiniowany w:
+Domyślny adres urządzenia to `http://192.168.1.98` (taki sam jak w firmware).
+Aby użyć innego adresu, skopiuj `.env.example` jako `.env.local` i ustaw:
 
 ```
-src/api/espApi.js
+VITE_ESP_URL=http://192.168.1.98
 ```
 
-```js
-const ESP_BASE_URL = 'http://192.168.1.99';
-```
-
-Zmień wartość na adres swojego ESP8266 przed uruchomieniem lub budowaniem.
+Po zmianie `.env.local` uruchom ponownie `npm run dev` lub zbuduj aplikację od nowa.
 
 ## Instalacja
 

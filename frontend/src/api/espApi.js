@@ -1,4 +1,8 @@
-const ESP_BASE_URL = 'http://192.168.1.99';
+// Adres ESP8266. Można go nadpisać w pliku .env.local: VITE_ESP_URL=http://192.168.1.98
+export const ESP_BASE_URL = (import.meta.env.VITE_ESP_URL || 'http://192.168.1.98').replace(/\/+$/, '');
+
+/** Sam host (bez http://) – do wyświetlenia w nagłówku. */
+export const ESP_HOST = ESP_BASE_URL.replace(/^https?:\/\//, '');
 
 /**
  * Fetch last N history records from /api/data.
@@ -44,7 +48,7 @@ export async function silenceAlarm() {
 // export async function fetchStatus() {
 //   return {
 //     wifi: 'connected',
-//     ip: '192.168.1.99',
+//     ip: '192.168.1.98',
 //     uptime: 12345,
 //     heap: 30000,
 //     recordCount: 60,

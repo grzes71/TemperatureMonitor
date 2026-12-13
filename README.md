@@ -94,13 +94,20 @@ Sketch → Include Library → Manage Libraries
 
 ### 3. Konfiguracja
 
-Edytuj zmienne w sekcji `1. KONFIGURACJA SIECI`:
+Dane WiFi są w osobnym pliku `secrets.h`, który nie trafia do repozytorium (jest w `.gitignore`).
+Skopiuj szablon `secrets.h.example` jako `secrets.h` (w katalogu ze szkicem) i wpisz swoje dane:
 
 ```cpp
-const char* ssid     = "TWOJA_SIEC_WIFI";
-const char* password = "TWOJE_HASLO";
+#define WIFI_SSID     "TWOJA_SIEC_WIFI"
+#define WIFI_PASSWORD "TWOJE_HASLO"
+```
 
-IPAddress local_IP(192, 168, 1, 99);   // wolny IP w sieci
+Bez pliku `secrets.h` kompilacja zatrzyma się z czytelnym komunikatem.
+
+Adres IP ustawiasz w sekcji `1. KONFIGURACJA SIECI` w `TemperatureMonitor.ino`:
+
+```cpp
+IPAddress local_IP(192, 168, 1, 98);   // wolny IP w sieci
 IPAddress gateway(192, 168, 1, 1);     // bramka routera
 ```
 
@@ -132,7 +139,7 @@ Możesz też skorzystać z skriptu skanującego I2C (`scan_i2c.ino`).
    - **Upload Speed:** 115200
    - **Port:** COM3 (lub odpowiedni)
 3. Kliknij **Upload**
-4. Otwórz przeglądarkę: `http://192.168.1.99`
+4. Otwórz przeglądarkę: `http://192.168.1.98`
 
 ---
 
@@ -144,7 +151,7 @@ Po zalogowaniu się do sieci otwórz `http://[IP_ESP]` w przeglądarce:
 ┌─────────────────────────────────────────┐
 │         🔥 Monitor Kotłowni             │
 ├─────────────────────────────────────────┤
-│ WiFi: OK | IP: 192.168.1.99 | Up: 5h    │
+│ WiFi: OK | IP: 192.168.1.98 | Up: 5h    │
 │ Heap: 28456 | Records: 324 | Err: 0     │
 ├─────────────────────────────────────────┤
 │  ┌─────────┐ ┌──────────┐ ┌──────────┐ │
@@ -194,7 +201,7 @@ Aktualizacja co 2 sekundy:
 
 ## 🔌 API Reference
 
-Baza URL: `http://192.168.1.99`
+Baza URL: `http://192.168.1.98`
 
 Wszystkie endpointy wspierają CORS (`Access-Control-Allow-Origin: *`).
 
@@ -236,7 +243,7 @@ Zwraca pełny status systemu.
 ```json
 {
   "wifi": "OK",
-  "ip": "192.168.1.99",
+  "ip": "192.168.1.98",
   "uptime": "5h 23m 45s",
   "heap": 28456,
   "records": 324,
@@ -260,14 +267,18 @@ Zwraca pełny status systemu.
 
 ### GET `/api/alarm/silence`
 
-Wycisza alarm na 10 minut.
+Wycisza aktywny alarm na 10 minut. Wyciszenie kasuje się wcześniej, gdy alarm ustąpi.
+Gdy alarmu nie ma, nic nie jest wyciszane (brak „wyciszenia na zapas”).
 
 **Response** `200 application/json`:
 ```json
 {
-  "msg": "Alarm wyciszony na 10 minut"
+  "msg": "Alarm wyciszony na 10 minut",
+  "silenced": true
 }
 ```
+
+Bez aktywnego alarmu: `{"msg": "Brak aktywnego alarmu - nie ma czego wyciszac", "silenced": false}`.
 
 ---
 
@@ -321,13 +332,18 @@ Rozłączenie wykryte (sprawdzanie co 15s) ◄───────────�
 
 ```
 alarmActive = (sensorErrorsPiec > 10)          // awaria czujnika (także od startu)
-           || (!isnan(temp) && temp >= 75°C)   // przegrzanie
+           || overheatActive                   // przegrzanie z histerezą
+
+overheatActive włącza się po 2 kolejnych odczytach >= 75°C (~2 s)
+               wyłącza się dopiero przy temp < 72°C (histereza 3°C)
 ```
 
 - Po 10 kolejnych błędach odczytu (~20s) → `lastTempPiec = NAN` → alarm
 - Próg 10 błędów chroni przed fałszywym alarmem przy starcie i pojedynczych błędach odczytu;
   czujnik uszkodzony od włączenia też wywoła alarm (~22s po starcie)
-- Wyciszenie działa dla obu typów alarmu, auto-reset po 10 minutach
+- Wyciszenie działa dla obu typów alarmu, auto-reset po 10 minutach lub gdy alarm ustąpi
+- Ten sam licznik błędów działa dla wszystkich trzech czujników: po >10 błędach Zasilanie/Powrót pokazują `ERR` na LCD i `null` w API (bez alarmu)
+- Odczyt dokładnie 85,0°C (wartość DS18B20 po resecie zasilania) jest odrzucany jako błąd, jeśli nie ma wcześniejszego odczytu albo temperatura skoczyła o >10°C
 
 ### Czujniki DS18B20
 

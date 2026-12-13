@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { fetchHistory, fetchStatus, silenceAlarm } from './api/espApi';
+import { fetchHistory, fetchStatus, silenceAlarm, ESP_HOST } from './api/espApi';
 import { usePolling } from './hooks/usePolling';
 import TemperatureCard from './components/TemperatureCard';
 import AlarmBanner from './components/AlarmBanner';
@@ -57,7 +57,7 @@ export default function App() {
     <div className={styles.app}>
       <header className={styles.header}>
         <h1 className={styles.title}>🔥 Monitor Kotłowni CO</h1>
-        <span className={styles.subtitle}>ESP8266 · 192.168.1.99</span>
+        <span className={styles.subtitle}>ESP8266 · {ESP_HOST}</span>
       </header>
 
       {isLoading && <LoadingSpinner />}

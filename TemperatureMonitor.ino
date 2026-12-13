@@ -16,8 +16,15 @@ Skoro masz już 3 czujniki na jednej linii, przypominam o rezystorze 4.7kΩ mię
 #include <time.h>
 
 // ====== 1. KONFIGURACJA SIECI ======
-const char* ssid = "PLAY Internet 4G LTE-DC9F2B";
-const char* password = "30DC9F2B";
+// Nazwa i hasło sieci WiFi są w pliku secrets.h (nie trafia do repozytorium,
+// patrz .gitignore). Skopiuj secrets.h.example jako secrets.h i wpisz swoje dane.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#error "Brak pliku secrets.h - skopiuj secrets.h.example jako secrets.h i wpisz SSID oraz haslo WiFi"
+#endif
+const char* ssid = WIFI_SSID;
+const char* password = WIFI_PASSWORD;
 
 IPAddress local_IP(192, 168, 1, 98);
 IPAddress gateway(192, 168, 1, 1);
@@ -28,7 +35,9 @@ IPAddress dns(8, 8, 8, 8);
 #define ONE_WIRE_BUS D5
 #define BUZZER_PIN   D6
 #define BUTTON_PIN   D7           // Przycisk podświetlenia LCD
-#define TEMP_ALARM_THRESHOLD 75 
+#define TEMP_ALARM_THRESHOLD 75     // Włączenie alarmu przegrzania: t >= 75 °C
+#define TEMP_ALARM_HYSTERESIS 3     // Wyłączenie dopiero przy t < 75 - 3 = 72 °C
+#define OVERHEAT_CONFIRM_READINGS 2 // Ile kolejnych odczytów >= progu włącza alarm (co 2 s)
 
 // I2C - HD44780
 // SDA = D2 (GPIO4)
@@ -67,14 +76,17 @@ int histStart = 0;
 int histCount = 0;
 
 // ====== 4. STATUS / ALARM ======
+// Stan przegrzania z histerezą – aktualizowany w updateAlarm() po każdym pomiarze
+bool overheatActive = false;
+int overheatReadings = 0;          // Kolejne odczyty >= TEMP_ALARM_THRESHOLD
 bool alarmSilenced = false;
 unsigned long alarmSilenceStart = 0;
 const unsigned long ALARM_SILENCE_TIME = 10UL * 60UL * 1000UL;
 
 // Cache temperatur
-volatile float lastTempPiec = NAN;
-volatile float lastTempZas  = NAN;
-volatile float lastTempPow  = NAN;
+float lastTempPiec = NAN;
+float lastTempZas  = NAN;
+float lastTempPow  = NAN;
 
 // Liczniki błędów czujników
 // Awaria czujnika pieca = więcej niż SENSOR_FAIL_THRESHOLD kolejnych błędnych odczytów
@@ -287,60 +299,81 @@ float prevTempPiec = NAN;
 float prevTempZas  = NAN;
 float prevTempPow  = NAN;
 
+// DS18B20 zwraca dokładnie 85,0 °C po zaniku zasilania czujnika lub przy
+// niedokończonej konwersji. Taki odczyt uznajemy za błędny, jeśli nie mamy
+// wcześniejszej poprawnej wartości albo temperatura "skoczyła" o więcej niż
+// SUSPICIOUS_JUMP. Rzeczywisty, stopniowy wzrost do 85 °C przechodzi normalnie.
+const float DS18B20_POWER_ON_VALUE = 85.0f;
+const float SUSPICIOUS_JUMP = 10.0f;
+
+bool isValidReading(float t, float last) {
+  if (t == DEVICE_DISCONNECTED_C || t < -40 || t > 120) return false;
+  if (t == DS18B20_POWER_ON_VALUE &&
+      (isnan(last) || fabsf(t - last) > SUSPICIOUS_JUMP)) return false;
+  return true;
+}
+
+// Wspólna walidacja dla wszystkich trzech czujników. Po więcej niż
+// SENSOR_FAIL_THRESHOLD kolejnych błędach wartość przechodzi w NAN
+// ("brak danych": ERR na LCD, null w API i historii).
+void processReading(float t, float &last, int &errors) {
+  if (isValidReading(t, last)) {
+    last = t;
+    errors = 0;
+  } else {
+    if (errors < 1000000) errors++;
+    if (errors > SENSOR_FAIL_THRESHOLD) last = NAN;
+  }
+}
+
 void readTemperatures() {
   sensors.requestTemperatures();  // Synchroniczny - czeka na konwersję (187.5ms @ 10-bit)
 
-  float p = sensors.getTempC(T_PIEC);
-  float z = sensors.getTempC(T_ZASILANIE);
-  float w = sensors.getTempC(T_POWROT);
+  processReading(sensors.getTempC(T_PIEC),      lastTempPiec, sensorErrorsPiec);
+  processReading(sensors.getTempC(T_ZASILANIE), lastTempZas,  sensorErrorsZas);
+  processReading(sensors.getTempC(T_POWROT),    lastTempPow,  sensorErrorsPow);
+}
 
-  // --- PIEC ---
-  if (p != DEVICE_DISCONNECTED_C && p >= -40 && p <= 120) {
-    lastTempPiec = p;
-    sensorErrorsPiec = 0;
-  } else {
-    if (sensorErrorsPiec < 1000000) sensorErrorsPiec++;
-    if (sensorErrorsPiec > SENSOR_FAIL_THRESHOLD) lastTempPiec = NAN;
-  }
+// Aktualizacja stanu przegrzania (histereza + potwierdzenie kolejnymi odczytami).
+// Włączenie: OVERHEAT_CONFIRM_READINGS kolejnych odczytów >= TEMP_ALARM_THRESHOLD.
+// Wyłączenie: dopiero gdy t < TEMP_ALARM_THRESHOLD - TEMP_ALARM_HYSTERESIS.
+// Brak danych (NAN) nie zmienia stanu – awarię czujnika obsługuje osobny warunek.
+void updateOverheatState() {
+  float t = lastTempPiec;
+  if (isnan(t)) return;
 
-  // --- ZASILANIE ---
-  if (z != DEVICE_DISCONNECTED_C && z >= -40 && z <= 120) {
-    lastTempZas = z;
-    sensorErrorsZas = 0;
+  if (t >= TEMP_ALARM_THRESHOLD) {
+    if (overheatReadings < OVERHEAT_CONFIRM_READINGS) overheatReadings++;
+    if (overheatReadings >= OVERHEAT_CONFIRM_READINGS) overheatActive = true;
   } else {
-    if (sensorErrorsZas < 1000000) sensorErrorsZas++;
-  }
-
-  // --- POWRÓT ---
-  if (w != DEVICE_DISCONNECTED_C && w >= -40 && w <= 120) {
-    lastTempPow = w;
-    sensorErrorsPow = 0;
-  } else {
-    if (sensorErrorsPow < 1000000) sensorErrorsPow++;
+    overheatReadings = 0;
+    if (t < TEMP_ALARM_THRESHOLD - TEMP_ALARM_HYSTERESIS) overheatActive = false;
   }
 }
 
 // ALARM jeśli:
-// 1. Temperatura pieca >= TEMP_ALARM_THRESHOLD (przegrzanie)
+// 1. Przegrzanie pieca (overheatActive – patrz updateOverheatState())
 // 2. Czujnik pieca niesprawny: > SENSOR_FAIL_THRESHOLD kolejnych błędnych odczytów.
 //    Dotyczy też czujnika uszkodzonego od startu. Próg chroni przed fałszywym
 //    alarmem przy pojedynczych błędach i w pierwszych sekundach po starcie.
 bool isAlarmActive() {
-  float t = lastTempPiec;
   bool sensorFailed = sensorErrorsPiec > SENSOR_FAIL_THRESHOLD;
-  bool overheat = !isnan(t) && t >= TEMP_ALARM_THRESHOLD;
-  return sensorFailed || overheat;
+  return sensorFailed || overheatActive;
 }
 
 // Pomiar + sterowanie buzzerem (bez LCD). Wywoływane co 2 s z loop()
 // oraz z setup() podczas oczekiwania na WiFi, żeby alarm działał zawsze.
 void updateAlarm() {
   readTemperatures();  // Odczyt czujników (aktualizuje lastTempPiec!)
+  updateOverheatState();
 
-  if (alarmSilenced && millis() - alarmSilenceStart > ALARM_SILENCE_TIME) {
+  bool active = isAlarmActive();
+  // Wyciszenie dotyczy tylko bieżącego alarmu: kasuje się po 10 min
+  // albo gdy alarm ustąpi (kolejny alarm znowu włączy buzzer).
+  if (alarmSilenced && (!active || millis() - alarmSilenceStart > ALARM_SILENCE_TIME)) {
     alarmSilenced = false;
   }
-  digitalWrite(BUZZER_PIN, (isAlarmActive() && !alarmSilenced) ? HIGH : LOW);
+  digitalWrite(BUZZER_PIN, (active && !alarmSilenced) ? HIGH : LOW);
 }
 
 void saveToHistory() {
@@ -691,10 +724,16 @@ void setup() {
   server.on("/api/data", HTTP_GET, handleApi);
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/alarm/silence", HTTP_GET, [](){
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    // Wyciszenie tylko przy aktywnym alarmie (brak "wyciszenia na zapas")
+    if (!isAlarmActive()) {
+      server.send(200,"application/json","{\"msg\":\"Brak aktywnego alarmu - nie ma czego wyciszac\",\"silenced\":false}");
+      return;
+    }
     alarmSilenced = true;
     alarmSilenceStart = millis();
-    server.sendHeader("Access-Control-Allow-Origin", "*");
-    server.send(200,"application/json","{\"msg\":\"Alarm wyciszony na 10 minut\"}");
+    digitalWrite(BUZZER_PIN, LOW);
+    server.send(200,"application/json","{\"msg\":\"Alarm wyciszony na 10 minut\",\"silenced\":true}");
   });
 
   // CORS preflight - OPTIONS

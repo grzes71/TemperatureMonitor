@@ -3,7 +3,7 @@ import StatusBar from './StatusBar';
 
 const baseStatus = {
   wifi: 'OK',
-  ip: '192.168.1.99',
+  ip: '192.168.1.98',
   uptime: '1h 0m 0s',
   heap: 28000,
   records: 60,
@@ -25,7 +25,7 @@ describe('StatusBar', () => {
 
   it('renders IP address', () => {
     render(<StatusBar status={baseStatus} />);
-    expect(screen.getByText('192.168.1.99')).toBeInTheDocument();
+    expect(screen.getByText('192.168.1.98')).toBeInTheDocument();
   });
 
   it('renders uptime', () => {
