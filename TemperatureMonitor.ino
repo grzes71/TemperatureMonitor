@@ -76,10 +76,10 @@ volatile float lastTempPiec = NAN;
 volatile float lastTempZas  = NAN;
 volatile float lastTempPow  = NAN;
 
-// Flaga pierwszego odczytu (aby odróżnić start od awarii)
-bool firstReadDone = false;
-
 // Liczniki błędów czujników
+// Awaria czujnika pieca = więcej niż SENSOR_FAIL_THRESHOLD kolejnych błędnych odczytów
+// (także gdy czujnik jest uszkodzony od startu – brak poprawnego odczytu nie blokuje alarmu)
+const int SENSOR_FAIL_THRESHOLD = 10;
 int sensorErrorsPiec = 0;
 int sensorErrorsZas  = 0;
 int sensorErrorsPow  = 0;
@@ -95,17 +95,26 @@ unsigned long lastDebounceTime = 0;
 const unsigned long DEBOUNCE_DELAY = 50;  // 50ms
 
 // ====== 5. WIFI STATUS TRACKING ======
+// Obsługa WiFi jest w pełni nieblokująca: WiFi.begin() wywoływane jest raz,
+// a kolejne iteracje loop() tylko sprawdzają WiFi.status(). Pomiary, buzzer,
+// LCD i przycisk działają bez przerwy, także gdy sieci nie ma wcale.
 struct WiFiStatus {
   unsigned long lastCheck = 0;
-  unsigned long disconnectTime = 0;
+  unsigned long disconnectTime = 0;    // Kiedy zaczął się brak połączenia (ważne gdy disconnected)
+  unsigned long attemptStart = 0;      // Start bieżącej próby połączenia
   int reconnectAttempts = 0;
   bool wasConnected = false;
+  bool disconnected = false;           // Trwa okres bez połączenia
+  bool attemptInProgress = false;      // Trwa próba WiFi.begin()
 } wifiStatus;
 
 const unsigned long WIFI_CHECK_INTERVAL = 15000;
 const unsigned long WIFI_RECONNECT_TIMEOUT = 20000;
-const unsigned long WIFI_RESTART_TIMEOUT = 120000;
+// Restart po długim braku WiFi (tylko gdy nie ma aktywnego alarmu).
+// Wcześniej 2 min; wydłużone, bo restart kasuje historię w RAM, a alarm działa bez sieci.
+const unsigned long WIFI_RESTART_TIMEOUT = 30UL * 60UL * 1000UL;
 const int MAX_RECONNECT_ATTEMPTS = 3;
+const unsigned long WIFI_SLOW_RETRY_INTERVAL = 5UL * 60UL * 1000UL;
 
 // ====== 6. WATCHDOG + NTP ======
 void enableWatchdog() {
@@ -180,75 +189,86 @@ void createLcdSymbols() {
 bool initTime() {
   setenv("TZ", "CET-1CEST,M3.5.0/2,M10.5.0/3", 1);
   tzset();
+  // Nieblokujące: SNTP synchronizuje czas w tle, gdy tylko pojawi się WiFi.
+  // Do tego czasu wpisy historii mają ts=0 (obsługiwane w saveToHistory()).
   configTime("CET-1CEST,M3.5.0/2,M10.5.0/3", "pool.ntp.org");
-
-  unsigned long start = millis();
-  while (time(nullptr) < 100000 && millis() - start < 15000) {
-    delay(200);
-    yield();
-    ESP.wdtFeed();
-  }
   return time(nullptr) >= 100000;
 }
 
 // ====== 7. WIFI HANDLING ======
+bool isAlarmActive();
+
+void startWiFiAttempt() {
+  WiFi.disconnect();
+  WiFi.config(local_IP, gateway, subnet, dns);
+  WiFi.begin(ssid, password);
+  wifiStatus.attemptStart = millis();
+  wifiStatus.attemptInProgress = true;
+}
+
+void markWiFiConnected() {
+  wifiStatus.wasConnected = true;
+  wifiStatus.disconnected = false;
+  wifiStatus.attemptInProgress = false;
+  wifiStatus.reconnectAttempts = 0;
+  wifiStatus.disconnectTime = 0;
+}
+
 void checkWiFi() {
   unsigned long now = millis();
-  if (now - wifiStatus.lastCheck < WIFI_CHECK_INTERVAL) return;
-  wifiStatus.lastCheck = now;
-
   bool connected = (WiFi.status() == WL_CONNECTED);
 
-  if (connected) {
-    if (!wifiStatus.wasConnected) {
-      wifiStatus.reconnectAttempts = 0;
-      wifiStatus.disconnectTime = 0;
+  // Szybka ścieżka: trwająca próba połączenia – sprawdzana w każdej iteracji,
+  // bez czekania w pętli while (nie blokuje pomiarów ani buzzera).
+  if (wifiStatus.attemptInProgress) {
+    if (connected) {
+      markWiFiConnected();
+      return;
     }
-    wifiStatus.wasConnected = true;
+    if (now - wifiStatus.attemptStart < WIFI_RECONNECT_TIMEOUT) return;
+    // Próba nieudana – zakończ ją, kolejna najwcześniej przy następnym sprawdzeniu
+    wifiStatus.attemptInProgress = false;
+    wifiStatus.reconnectAttempts++;
+    wifiStatus.lastCheck = now;
     return;
   }
 
-  if (wifiStatus.wasConnected) {
+  if (now - wifiStatus.lastCheck < WIFI_CHECK_INTERVAL) return;
+  wifiStatus.lastCheck = now;
+
+  if (connected) {
+    if (!wifiStatus.wasConnected || wifiStatus.disconnected) {
+      markWiFiConnected();
+    }
+    return;
+  }
+
+  if (!wifiStatus.disconnected) {
     wifiStatus.disconnectTime = now;
+    wifiStatus.disconnected = true;
     wifiStatus.wasConnected = false;
     wifiStatus.reconnectAttempts = 0;
   }
 
   unsigned long disconnectedFor = now - wifiStatus.disconnectTime;
 
-  if (disconnectedFor > WIFI_RESTART_TIMEOUT) {
-    delay(100);
+  // Restart tylko po bardzo długim braku sieci i nigdy w trakcie alarmu
+  if (disconnectedFor > WIFI_RESTART_TIMEOUT && !isAlarmActive()) {
     ESP.restart();
   }
 
-  if (wifiStatus.reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
-    WiFi.disconnect();
-    delay(100);
-    WiFi.config(local_IP, gateway, subnet, dns);
-    WiFi.begin(ssid, password);
-
-    unsigned long startAttempt = millis();
-    while (WiFi.status() != WL_CONNECTED &&
-           millis() - startAttempt < WIFI_RECONNECT_TIMEOUT) {
-      delay(500);
-      ESP.wdtFeed();
-      yield();
-    }
-
-    wifiStatus.reconnectAttempts++;
-
-    if (WiFi.status() == WL_CONNECTED) {
-      wifiStatus.wasConnected = true;
-      wifiStatus.reconnectAttempts = 0;
-      wifiStatus.disconnectTime = 0;
-    }
+  // Pierwsze MAX_RECONNECT_ATTEMPTS prób co WIFI_CHECK_INTERVAL, potem rzadziej
+  // (co WIFI_SLOW_RETRY_INTERVAL); pomiędzy działa wbudowany auto-reconnect ESP8266.
+  if (wifiStatus.reconnectAttempts < MAX_RECONNECT_ATTEMPTS ||
+      now - wifiStatus.attemptStart >= WIFI_SLOW_RETRY_INTERVAL) {
+    startWiFiAttempt();
   }
 }
 
 String getWiFiStatusString() {
   if (WiFi.status() == WL_CONNECTED) return "OK";
 
-  if (wifiStatus.disconnectTime == 0) return "RECONNECT";
+  if (!wifiStatus.disconnected) return "RECONNECT";
 
   unsigned long disconnectedFor = millis() - wifiStatus.disconnectTime;
 
@@ -278,10 +298,9 @@ void readTemperatures() {
   if (p != DEVICE_DISCONNECTED_C && p >= -40 && p <= 120) {
     lastTempPiec = p;
     sensorErrorsPiec = 0;
-    firstReadDone = true;  // Oznacz że mamy już pierwszy poprawny odczyt
   } else {
     if (sensorErrorsPiec < 1000000) sensorErrorsPiec++;
-    if (sensorErrorsPiec > 10) lastTempPiec = NAN;
+    if (sensorErrorsPiec > SENSOR_FAIL_THRESHOLD) lastTempPiec = NAN;
   }
 
   // --- ZASILANIE ---
@@ -299,6 +318,29 @@ void readTemperatures() {
   } else {
     if (sensorErrorsPow < 1000000) sensorErrorsPow++;
   }
+}
+
+// ALARM jeśli:
+// 1. Temperatura pieca >= TEMP_ALARM_THRESHOLD (przegrzanie)
+// 2. Czujnik pieca niesprawny: > SENSOR_FAIL_THRESHOLD kolejnych błędnych odczytów.
+//    Dotyczy też czujnika uszkodzonego od startu. Próg chroni przed fałszywym
+//    alarmem przy pojedynczych błędach i w pierwszych sekundach po starcie.
+bool isAlarmActive() {
+  float t = lastTempPiec;
+  bool sensorFailed = sensorErrorsPiec > SENSOR_FAIL_THRESHOLD;
+  bool overheat = !isnan(t) && t >= TEMP_ALARM_THRESHOLD;
+  return sensorFailed || overheat;
+}
+
+// Pomiar + sterowanie buzzerem (bez LCD). Wywoływane co 2 s z loop()
+// oraz z setup() podczas oczekiwania na WiFi, żeby alarm działał zawsze.
+void updateAlarm() {
+  readTemperatures();  // Odczyt czujników (aktualizuje lastTempPiec!)
+
+  if (alarmSilenced && millis() - alarmSilenceStart > ALARM_SILENCE_TIME) {
+    alarmSilenced = false;
+  }
+  digitalWrite(BUZZER_PIN, (isAlarmActive() && !alarmSilenced) ? HIGH : LOW);
 }
 
 void saveToHistory() {
@@ -407,7 +449,7 @@ void updateLcd() {
   while ((int)line2.length() < 8) line2 += ' ';
 
   // Status po prawej stronie
-  bool alarmActive = (firstReadDone && isnan(p)) || (!isnan(p) && p >= TEMP_ALARM_THRESHOLD);
+  bool alarmActive = isAlarmActive();
   if (alarmActive && !alarmSilenced) {
     line2 += (char)3;    // custom char: warning ⚠
     line2 += "ALARM!";
@@ -596,38 +638,50 @@ void setup() {
   showLcdStatus("CO Monitoring", "Initization...");
   activateLcdBacklight();  // Włącz na start (30s)
 
-  // --- WiFi ---
-  WiFi.config(local_IP, gateway, subnet, dns);
-  WiFi.begin(ssid, password);
-
-  showLcdStatus("Connect WiFi...", ssid);
-
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
-    delay(500);
-    yield();
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    showLcdStatus("No WiFi!", "Restart...");
-    delay(2000);
-    ESP.restart();
-  }
-
-  wifiStatus.wasConnected = true;
-  showLcdStatus("WiFi: OK", WiFi.localIP().toString());
-  delay(1500);
-
-  // --- NTP ---
-  showLcdStatus("Sync NTP time...", "");
-  initTime();
-
-  // --- Czujniki ---
+  // --- Czujniki (przed WiFi: alarm musi działać także bez sieci) ---
   sensors.begin();
   sensors.setResolution(10);  // 10-bit: ±0.25°C, 187.5ms conversion time
   sensors.setWaitForConversion(true);
 
   delay(100);
-  readTemperatures();
+  updateAlarm();
+
+  // --- NTP (nieblokujące, zsynchronizuje się po połączeniu z WiFi) ---
+  initTime();
+
+  // --- WiFi (nie restartujemy przy braku sieci – praca offline) ---
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.config(local_IP, gateway, subnet, dns);
+  WiFi.begin(ssid, password);
+
+  showLcdStatus("Connect WiFi...", ssid);
+
+  // Czekamy max 20 s, ale w tym czasie co 2 s mierzymy i sterujemy buzzerem
+  unsigned long start = millis();
+  unsigned long lastAlarmCheck = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
+    if (millis() - lastAlarmCheck > 2000) {
+      lastAlarmCheck = millis();
+      updateAlarm();
+    }
+    delay(100);
+    yield();
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    markWiFiConnected();
+    showLcdStatus("WiFi: OK", WiFi.localIP().toString());
+  } else {
+    // Brak sieci: pracujemy offline, checkWiFi() będzie łączyć w tle
+    wifiStatus.wasConnected = false;
+    wifiStatus.disconnected = true;
+    wifiStatus.disconnectTime = millis();
+    wifiStatus.lastCheck = millis();
+    showLcdStatus("No WiFi!", "Offline mode");
+  }
+  delay(1500);
+
+  updateAlarm();
   updateLcd();
 
   // ---- ROUTES ----
@@ -703,20 +757,8 @@ void loop() {
   if (millis() - lastCheck > 2000) {
     lastCheck = millis();
     
-    readTemperatures();  // Odczyt czujników (aktualizuje lastTempPiec!)
-    
-    // Natychmiastowa reakcja alarmu na świeże dane
-    float t = lastTempPiec;
-    
-    // ALARM jeśli:
-    // 1. Temperatura >= 75°C (przegrzanie)
-    // 2. Czujnik niesprawny (NAN) ALE TYLKO po pierwszym odczycie (nie przy starcie)
-    bool alarmActive = (firstReadDone && isnan(t)) || (!isnan(t) && t >= TEMP_ALARM_THRESHOLD);
-    
-    if (alarmSilenced && millis() - alarmSilenceStart > ALARM_SILENCE_TIME) {
-      alarmSilenced = false;
-    }
-    digitalWrite(BUZZER_PIN, (alarmActive && !alarmSilenced) ? HIGH : LOW);
+    // Odczyt + natychmiastowa reakcja alarmu na świeże dane
+    updateAlarm();
 
     // Aktualizacja wyświetlacza
     updateLcd();
