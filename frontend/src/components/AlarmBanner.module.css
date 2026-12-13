@@ -51,3 +51,30 @@
 .btn:hover {
   background: #dc2626;
 }
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.pin {
+  width: 6rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid #ef4444;
+  background: #1f2937;
+  color: #fff;
+  font-size: 0.875rem;
+}
+
+.error {
+  flex-basis: 100%;
+  color: #fde68a;
+  font-size: 0.85rem;
+}

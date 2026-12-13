@@ -63,12 +63,12 @@ Lub skopiuj zawartość `dist/` na dowolny serwer WWW (nginx, Apache, itp.).
 
 | Funkcja | Opis |
 |---------|------|
-| Karty temperatur | Kocioł, Zasilanie, Powrót — aktualne wartości z ostatniego rekordu historii |
-| Alarm | Czerwony baner gdy temp ≥ 75°C lub błędy czujnika > 10 |
-| Wyciszenie alarmu | Przycisk wywołuje `GET /api/alarm/silence` na ESP |
+| Karty temperatur | Kocioł, Zasilanie, Powrót — bieżące odczyty z `/api/status` (`temps`); starsze firmware: ostatni rekord historii |
+| Alarm | Stan alarmu z firmware (`alarm` w `/api/status`): przegrzanie pieca lub awaria czujnika pieca, z informacją o wyciszeniu |
+| Wyciszenie alarmu | `POST /api/alarm/silence` z nagłówkiem `X-Alarm-Pin`; pole PIN pojawia się, gdy firmware go wymaga (PIN zapamiętywany w przeglądarce) |
 | Status systemu | WiFi, IP, uptime, wolna pamięć heap, liczba rekordów, błędy czujników |
 | Wykres historyczny | Ostatnie 60 pomiarów (1h), linie dla każdego czujnika, null = przerwa |
-| Auto-odświeżanie | Co 30 sekund (polling `/api/data?n=60` i `/api/status`) |
+| Auto-odświeżanie | `/api/status` co 10 s, `/api/data?n=60` co 60 s |
 | Obsługa błędów | Spinner podczas ładowania, komunikat błędu z przyciskiem "Ponów" |
 
 ## Endpointy API (ESP8266)
@@ -76,8 +76,8 @@ Lub skopiuj zawartość `dist/` na dowolny serwer WWW (nginx, Apache, itp.).
 | Endpoint | Metoda | Opis |
 |----------|--------|------|
 | `/api/data?n=60` | GET | Historia temperatur (ostatnie N rekordów, max 1440) |
-| `/api/status` | GET | Status systemu: WiFi, uptime, heap, błędy |
-| `/api/alarm/silence` | GET | Wyciszenie alarmu na 10 minut |
+| `/api/status` | GET | Status systemu: WiFi, uptime, heap, błędy, bieżące temperatury, stan alarmu |
+| `/api/alarm/silence` | POST | Wyciszenie alarmu na 10 minut (nagłówek `X-Alarm-Pin`) |
 
 Pola `piec`, `zasilanie`, `powrot` mogą mieć wartość `null` gdy czujnik był niedostępny.
 

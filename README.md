@@ -100,9 +100,11 @@ Skopiuj szablon `secrets.h.example` jako `secrets.h` (w katalogu ze szkicem) i w
 ```cpp
 #define WIFI_SSID     "TWOJA_SIEC_WIFI"
 #define WIFI_PASSWORD "TWOJE_HASLO"
+#define ALARM_PIN     "1234"   // PIN do wyciszania alarmu przez WWW (opcjonalny)
 ```
 
 Bez pliku `secrets.h` kompilacja zatrzyma się z czytelnym komunikatem.
+Jeśli w istniejącym `secrets.h` nie ma `ALARM_PIN`, wyciszenie działa bez PIN-u (ale tylko przez `POST`).
 
 Adres IP ustawiasz w sekcji `1. KONFIGURACJA SIECI` w `TemperatureMonitor.ino`:
 
@@ -183,8 +185,8 @@ Aktualizacja co 2 sekundy:
 
 | Symbol | Znaczenie |
 |--------|-----------|
-| `↑` | Temperatura rośnie (>0.3°C) |
-| `↓` | Temperatura maleje (<0.3°C) |
+| `↑` | Temperatura rośnie (odczyt > średnia z ostatnich 60 s + 0,4°C) |
+| `↓` | Temperatura maleje (odczyt < średnia z ostatnich 60 s − 0,4°C) |
 | `⚠` | Alarm aktywny |
 | `°` | Stopień temperatury |
 
@@ -253,9 +255,28 @@ Zwraca pełny status systemu.
     "piec": 0,
     "zasilanie": 0,
     "powrot": 0
-  }
+  },
+  "temps": {
+    "piec": 65.25,
+    "zasilanie": 55.5,
+    "powrot": null
+  },
+  "alarm": {
+    "active": false,
+    "reason": null,
+    "silenced": false,
+    "silenceLeft": 0,
+    "threshold": 75
+  },
+  "pinRequired": true
 }
 ```
+
+- `temps` – bieżące odczyty (odświeżane co 2 s), `null` = brak danych z czujnika.
+- `alarm` – stan alarmu liczony przez firmware (ten sam, który steruje buzzerem i LCD).
+  `reason`: `"overheat"` (przegrzanie pieca), `"sensor"` (awaria czujnika pieca) lub `null`.
+  `silenceLeft` – ile sekund zostało do końca wyciszenia.
+- `pinRequired` – czy wyciszenie wymaga PIN-u (`ALARM_PIN` w `secrets.h`).
 
 | Pole `wifi` | Znaczenie |
 |-------------|-----------|
@@ -265,10 +286,19 @@ Zwraca pełny status systemu.
 
 ---
 
-### GET `/api/alarm/silence`
+### POST `/api/alarm/silence`
 
 Wycisza aktywny alarm na 10 minut. Wyciszenie kasuje się wcześniej, gdy alarm ustąpi.
 Gdy alarmu nie ma, nic nie jest wyciszane (brak „wyciszenia na zapas”).
+
+Wymaga metody `POST` i nagłówka `X-Alarm-Pin` z PIN-em ustawionym w `secrets.h`
+(`#define ALARM_PIN "1234"`). Przy pustym `ALARM_PIN` PIN nie jest sprawdzany.
+`GET` zwraca `405`, więc alarmu nie wyciszy zwykły link, obrazek `<img>` na obcej
+stronie ani podgląd linku w komunikatorze.
+
+```bash
+curl -X POST -H "X-Alarm-Pin: 1234" http://192.168.1.98/api/alarm/silence
+```
 
 **Response** `200 application/json`:
 ```json
@@ -279,6 +309,15 @@ Gdy alarmu nie ma, nic nie jest wyciszane (brak „wyciszenia na zapas”).
 ```
 
 Bez aktywnego alarmu: `{"msg": "Brak aktywnego alarmu - nie ma czego wyciszac", "silenced": false}`.
+
+| Kod | Znaczenie |
+|-----|-----------|
+| `403` | Błędny PIN |
+| `429` | 5 błędnych PIN-ów z rzędu – blokada na 60 s |
+| `405` | Użyto `GET` zamiast `POST` |
+
+Opcjonalnie `#define CORS_ALLOW_ORIGIN "http://adres-frontendu:5173"` w `secrets.h`
+ogranicza CORS do jednego adresu (domyślnie `*`).
 
 ---
 

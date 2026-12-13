@@ -66,10 +66,24 @@ describe('fetchStatus', () => {
 
 // ── silenceAlarm ──────────────────────────────────────────────
 describe('silenceAlarm', () => {
-  it('calls /api/alarm/silence', async () => {
+  it('sends POST to /api/alarm/silence with an empty PIN by default', async () => {
     fetch.mockResolvedValue(mockJson({ msg: 'ok' }));
     await silenceAlarm();
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/alarm/silence'));
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/alarm/silence'),
+      expect.objectContaining({ method: 'POST', headers: { 'X-Alarm-Pin': '' } })
+    );
+  });
+
+  it('sends the PIN in the X-Alarm-Pin header', async () => {
+    fetch.mockResolvedValue(mockJson({ msg: 'ok' }));
+    await silenceAlarm('1234');
+    expect(fetch.mock.calls[0][1].headers).toEqual({ 'X-Alarm-Pin': '1234' });
+  });
+
+  it('exposes HTTP status on the thrown error (e.g. wrong PIN)', async () => {
+    fetch.mockResolvedValue(mockError(403));
+    await expect(silenceAlarm('0000')).rejects.toMatchObject({ status: 403 });
   });
 
   it('returns parsed response on success', async () => {

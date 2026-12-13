@@ -7,7 +7,7 @@
 **Struktura danych:**
 ```cpp
 struct __attribute__((packed)) Entry {
-  time_t ts;      // 4 bajty - Unix timestamp
+  uint32_t ts;    // 4 bajty - Unix timestamp (nie time_t: w core 3.x ma 8 B)
   int8_t tPiec;   // 1 bajt  - Temperatura pieca [-128..127°C]
   int8_t tZas;    // 1 bajt  - Temperatura zasilania
   int8_t tPow;    // 1 bajt  - Temperatura powrotu
@@ -274,8 +274,11 @@ sensors.requestTemperatures();  // Czeka dokładnie ile trzeba
 ### 1. Watchdog Timer
 
 ```cpp
-ESP.wdtEnable(8000);  // 8 sekund timeout
+ESP.wdtEnable(0);  // argument jest ignorowany przez ESP8266 Arduino core
 ```
+
+Czasów watchdoga nie da się ustawić: programowy WDT resetuje po ~3,2 s bez
+`ESP.wdtFeed()`/`yield()`/`delay()`, a sprzętowy po ~8 s.
 
 **Feedowanie:**
 - W każdej iteracji `loop()`
@@ -1207,9 +1210,28 @@ Zwraca pełny status systemu.
     "piec": 0,
     "zasilanie": 0,
     "powrot": 0
-  }
+  },
+  "temps": {
+    "piec": 65.25,
+    "zasilanie": 55.5,
+    "powrot": null
+  },
+  "alarm": {
+    "active": false,
+    "reason": null,
+    "silenced": false,
+    "silenceLeft": 0,
+    "threshold": 75
+  },
+  "pinRequired": true
 }
 ```
+
+- `temps` – bieżące odczyty (odświeżane co 2 s), `null` = brak danych z czujnika.
+- `alarm` – stan alarmu liczony przez firmware (ten sam, który steruje buzzerem i LCD).
+  `reason`: `"overheat"` (przegrzanie pieca), `"sensor"` (awaria czujnika pieca) lub `null`.
+  `silenceLeft` – ile sekund zostało do końca wyciszenia.
+- `pinRequired` – czy wyciszenie wymaga PIN-u (`ALARM_PIN` w `secrets.h`).
 
 | Pole `wifi` | Znaczenie |
 |-------------|-----------|
@@ -1219,16 +1241,38 @@ Zwraca pełny status systemu.
 
 ---
 
-### GET `/api/alarm/silence`
+### POST `/api/alarm/silence`
 
-Wycisza alarm na 10 minut.
+Wycisza aktywny alarm na 10 minut. Wyciszenie kasuje się wcześniej, gdy alarm ustąpi.
+Gdy alarmu nie ma, nic nie jest wyciszane (brak „wyciszenia na zapas”).
 
-**Response:** `200 application/json`
+Wymaga metody `POST` i nagłówka `X-Alarm-Pin` z PIN-em ustawionym w `secrets.h`
+(`#define ALARM_PIN "1234"`). Przy pustym `ALARM_PIN` PIN nie jest sprawdzany.
+`GET` zwraca `405`, więc alarmu nie wyciszy zwykły link, obrazek `<img>` na obcej
+stronie ani podgląd linku w komunikatorze.
+
+```bash
+curl -X POST -H "X-Alarm-Pin: 1234" http://192.168.1.98/api/alarm/silence
+```
+
+**Response** `200 application/json`:
 ```json
 {
-  "msg": "Alarm wyciszony na 10 minut"
+  "msg": "Alarm wyciszony na 10 minut",
+  "silenced": true
 }
 ```
+
+Bez aktywnego alarmu: `{"msg": "Brak aktywnego alarmu - nie ma czego wyciszac", "silenced": false}`.
+
+| Kod | Znaczenie |
+|-----|-----------|
+| `403` | Błędny PIN |
+| `429` | 5 błędnych PIN-ów z rzędu – blokada na 60 s |
+| `405` | Użyto `GET` zamiast `POST` |
+
+Opcjonalnie `#define CORS_ALLOW_ORIGIN "http://adres-frontendu:5173"` w `secrets.h`
+ogranicza CORS do jednego adresu (domyślnie `*`).
 
 ---
 
