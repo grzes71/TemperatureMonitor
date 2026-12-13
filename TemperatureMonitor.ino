@@ -90,6 +90,23 @@ Entry history[MAX_HISTORY];
 int histStart = 0;
 int histCount = 0;
 
+// Typ zdefiniowany przed pierwszą funkcją: Arduino IDE wstawia tam
+// automatyczne prototypy, które go używają.
+// Trend temperatury (strzałki na LCD): bieżący odczyt porównujemy ze średnią
+// z ostatnich TREND_WINDOW odczytów (~60 s przy pomiarze co 2 s). Próg
+// TREND_THRESHOLD jest większy niż szum/krok czujnika (0,25 °C), więc
+// strzałki nie migają losowo. Trend pokazujemy dopiero przy pełnym oknie.
+const int TREND_WINDOW = 30;
+const float TREND_THRESHOLD = 0.4f;
+
+struct TrendBuffer {
+  float values[TREND_WINDOW];
+  int next = 0;
+  int count = 0;
+};
+
+TrendBuffer trendPiec, trendZas, trendPow;
+
 // ====== 4. STATUS / ALARM ======
 // Stan przegrzania z histerezą – aktualizowany w updateAlarm() po każdym pomiarze
 bool overheatActive = false;
@@ -175,22 +192,12 @@ void createLcdSymbols() {
     0b00000000,
     0b00000000
   };
-  // Serce (♥) - status alarmu
-  uint8_t heart[8] = {
-    0b00000000,
-    0b00010010,
-    0b00111111,
-    0b00111111,
-    0b00011110,
-    0b00001100,
-    0b00000000,
-    0b00000000
-  };
   // Strzałka w górę (↑) - temperatura rośnie
+  // HD44780 używa tylko 5 najmłodszych bitów wiersza (znak 5x8).
   uint8_t arrowUp[8] = {
     0b00000100,
     0b00001110,
-    0b00011101,
+    0b00010101,
     0b00000100,
     0b00000100,
     0b00000100,
@@ -204,23 +211,23 @@ void createLcdSymbols() {
     0b00000100,
     0b00000100,
     0b00000100,
-    0b00011101,
+    0b00010101,
     0b00001110,
     0b00000100
   };
-  // Exclamation in box (⚠) - alarm
+  // Trójkąt ostrzegawczy z wykrzyknikiem (⚠) - alarm / awaria czujnika
   uint8_t warning[8] = {
-    0b00001000,
-    0b00011100,
-    0b00100010,
-    0b00100010,
-    0b00111110,
-    0b00101010,
-    0b00111110,
+    0b00000100,
+    0b00001110,
+    0b00011011,
+    0b00011011,
+    0b00011111,
+    0b00011011,
+    0b00011111,
     0b00000000
   };
 
-  lcd.createChar(0, heart);
+  // Slot 0 celowo pusty: znak o kodzie 0 kończyłby napis w String/char*.
   lcd.createChar(1, arrowUp);
   lcd.createChar(2, arrowDown);
   lcd.createChar(3, warning);
@@ -322,21 +329,6 @@ String getWiFiStatusString() {
 }
 
 // ====== 8. POMIARY ======
-
-// Trend temperatury (strzałki na LCD): bieżący odczyt porównujemy ze średnią
-// z ostatnich TREND_WINDOW odczytów (~60 s przy pomiarze co 2 s). Próg
-// TREND_THRESHOLD jest większy niż szum/krok czujnika (0,25 °C), więc
-// strzałki nie migają losowo. Trend pokazujemy dopiero przy pełnym oknie.
-const int TREND_WINDOW = 30;
-const float TREND_THRESHOLD = 0.4f;
-
-struct TrendBuffer {
-  float values[TREND_WINDOW];
-  int next = 0;
-  int count = 0;
-};
-
-TrendBuffer trendPiec, trendZas, trendPow;
 
 // Dodaje odczyt do okna; brak danych (NAN) zeruje okno, żeby po awarii
 // czujnika trend nie był liczony ze starych wartości.
@@ -713,7 +705,6 @@ String pageHTML() {
   h += "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
   h += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
   h += "<title>Monitor CO</title>";
-  h += "<script src='https://cdn.jsdelivr.net/npm/chart.js'></script>";
   h += "<style>body{font-family:sans-serif;background:#0f172a;color:#e5e7eb;";
   h += "padding:15px;max-width:900px;margin:auto}";
   h += ".grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:20px}";
@@ -744,10 +735,12 @@ String pageHTML() {
   h += "<div class='card'><div class='label'>Powrót</div><div class='temp' style='color:#38bdf8' id='v_pow'>--</div></div>";
   h += "</div>";
 
-  h += "<div style='background:#1e293b;border-radius:15px;padding:15px;height:350px'><canvas id='c'></canvas></div>";
+  h += "<div style='background:#1e293b;border-radius:15px;padding:15px;height:350px'><canvas id='c' style='width:100%;height:100%'></canvas></div>";
 
   h += "<script>";
-  h += "let chart,pinReq=false,ctx=document.getElementById('c').getContext('2d');";
+  // Wykres rysowany własnym kodem na <canvas> (bez Chart.js z CDN), więc
+  // działa także bez dostępu do internetu.
+  h += "let pinReq=false,H=[],S=[['piec','#f87171','Piec'],['zasilanie','#fb923c','Zasilanie'],['powrot','#38bdf8','Powrót']];";
   h += "function fT(ts){if(!ts||ts<1600000000)return '';let d=new Date(ts*1000);";
   h += "return d.getHours()+':'+('0'+d.getMinutes()).slice(-2);}";
   // null (brak danych z czujnika) wyświetlamy jako "--", a nie "null°C"
@@ -756,11 +749,26 @@ String pageHTML() {
   // Historia (wykres) – zapisywana co 60 s
   h += "function upData(){";
   h += "fetch('/api/data?n=60').then(r=>r.json()).then(d=>{";
-  h += "chart.data.labels=d.map(x=>fT(x.ts));";
-  h += "chart.data.datasets[0].data=d.map(x=>x.piec);";
-  h += "chart.data.datasets[1].data=d.map(x=>x.zasilanie);";
-  h += "chart.data.datasets[2].data=d.map(x=>x.powrot);";
-  h += "chart.update('none');}).catch(()=>{});}";
+  h += "H=d;draw();}).catch(()=>{});}";
+
+  // Rysowanie wykresu: siatka co 5/10/.. °C, etykiety czasu, linie z przerwami
+  // w miejscach bez danych (null), legenda u góry.
+  h += "function draw(){let c=document.getElementById('c'),p=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;";
+  h += "c.width=w*p;c.height=h*p;let x=c.getContext('2d');x.scale(p,p);x.font='11px sans-serif';";
+  h += "let lx=36;S.forEach(s=>{x.fillStyle=s[1];x.fillRect(lx,5,14,3);x.fillStyle='#94a3b8';";
+  h += "x.fillText(s[2],lx+18,11);lx+=x.measureText(s[2]).width+34;});";
+  h += "let v=[];H.forEach(e=>S.forEach(s=>{if(e[s[0]]!=null)v.push(e[s[0]]);}));";
+  h += "if(!v.length){x.fillText('Brak danych',w/2-30,h/2);return;}";
+  h += "let lo=Math.floor(Math.min(...v)/5)*5,hi=Math.ceil(Math.max(...v)/5)*5;if(hi==lo)hi+=5;";
+  h += "let st=Math.ceil((hi-lo)/25)*5,L=34,T=22,R=w-8,B=h-18,n=H.length,";
+  h += "X=i=>L+(n>1?i*(R-L)/(n-1):(R-L)/2),Y=t=>B-(t-lo)*(B-T)/(hi-lo);";
+  h += "x.strokeStyle='#334155';x.lineWidth=1;x.textAlign='right';";
+  h += "for(let t=lo;t<=hi;t+=st){x.beginPath();x.moveTo(L,Y(t));x.lineTo(R,Y(t));x.stroke();x.fillText(t,L-4,Y(t)+4);}";
+  h += "x.textAlign='center';let k=Math.max(1,Math.ceil(n/6));";
+  h += "for(let i=0;i<n;i+=k)x.fillText(fT(H[i].ts),X(i),h-4);";
+  h += "x.lineWidth=2;S.forEach(s=>{x.strokeStyle=s[1];x.beginPath();let up=0;";
+  h += "H.forEach((e,i)=>{let t=e[s[0]];if(t==null){up=0;return;}";
+  h += "up?x.lineTo(X(i),Y(t)):x.moveTo(X(i),Y(t));up=1;});x.stroke();});}";
 
   // Status: bieżące temperatury i stan alarmu liczony przez firmware
   h += "function upStatus(){";
@@ -795,13 +803,7 @@ String pageHTML() {
   h += "if(r.status==403)localStorage.removeItem('alarmPin');else if(r.ok&&p)localStorage.setItem('alarmPin',p);";
   h += "return r.json();}).then(j=>{alert(j.msg);upStatus();}).catch(()=>alert('Błąd połączenia'));}";
 
-  h += "chart=new Chart(ctx,{type:'line',data:{labels:[],datasets:[";
-  h += "{label:'Piec',borderColor:'#f87171',tension:0.3,pointRadius:0,data:[]},";
-  h += "{label:'Zasilanie',borderColor:'#fb923c',tension:0.3,pointRadius:0,data:[]},";
-  h += "{label:'Powrót',borderColor:'#38bdf8',tension:0.3,pointRadius:0,data:[]}";
-  h += "]},options:{responsive:true,maintainAspectRatio:false}});";
-
-  h += "upData();upStatus();setInterval(upData,60000);setInterval(upStatus,5000);</script></body></html>";
+  h += "onresize=draw;upData();upStatus();setInterval(upData,60000);setInterval(upStatus,5000);</script></body></html>";
   return h;
 }
 
@@ -820,7 +822,7 @@ void setup() {
 
   lcd.noBacklight();  // Domyślnie wyłączone
   createLcdSymbols();
-  showLcdStatus("CO Monitoring", "Initization...");
+  showLcdStatus("CO Monitoring", "Initializing...");
   activateLcdBacklight();  // Włącz na start (30s)
 
   // --- Czujniki (przed WiFi: alarm musi działać także bez sieci) ---

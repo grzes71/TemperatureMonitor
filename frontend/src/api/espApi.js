@@ -7,20 +7,22 @@ export const ESP_HOST = ESP_BASE_URL.replace(/^https?:\/\//, '');
 /**
  * Fetch last N history records from /api/data.
  * @param {number} n - number of records (default 60)
+ * @param {AbortSignal} [signal] - allows aborting the request
  * @returns {Promise<Array>}
  */
-export async function fetchHistory(n = 60) {
-  const res = await fetch(`${ESP_BASE_URL}/api/data?n=${n}`);
+export async function fetchHistory(n = 60, signal) {
+  const res = await fetch(`${ESP_BASE_URL}/api/data?n=${n}`, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 /**
  * Fetch current system status from /api/status.
+ * @param {AbortSignal} [signal] - allows aborting the request
  * @returns {Promise<Object>}
  */
-export async function fetchStatus() {
-  const res = await fetch(`${ESP_BASE_URL}/api/status`);
+export async function fetchStatus(signal) {
+  const res = await fetch(`${ESP_BASE_URL}/api/status`, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

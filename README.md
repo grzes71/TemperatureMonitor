@@ -14,7 +14,7 @@ System monitoringu temperatury kotłowni centralnego ogrzewania na ESP8266 z wy�
 - **Monitor temperatury** — 3 czujniki DS18B20 (Piec, Zasilanie, Powrót), odczyt co 2 sekundy
 - **Alarm dźwiękowy** — buzzer przy temp ≥ 75°C lub przy awarii czujnika
 - **Wyświetlacz LCD** — HD44780 I2C 2×16, trendy temperatur (↑↓), status alarmu
-- **Interfejs webowy** — responsywny dashboard z wykresami (Chart.js)
+- **Interfejs webowy** — responsywny dashboard z wykresem (rysowany lokalnie, działa bez internetu) oraz osobna aplikacja React w `frontend/`
 - **API RESTful** — z pełną obsługą CORS
 - **Historia 24h** — ring buffer, 1440 rekordów (1 na minutę)
 - **WiFi reconnect** — nieblokujący, alarm i pomiary działają także bez WiFi (również od startu)
@@ -115,7 +115,7 @@ IPAddress gateway(192, 168, 1, 1);     // bramka routera
 
 ### 4. Adresy czujników
 
-Każdy DS18B20 ma unikalny adres. Użyj dołączonego skriptu skanического (`scan_sensors.ino`) do ich odczytania, następnie zaktualizuj w kodzie:
+Każdy DS18B20 ma unikalny adres. Odczytaj je szkicem skanującym `scan_sensors.ino` (jego kod jest w sekcji [Szkice pomocnicze](#-szkice-pomocnicze) – skopiuj go do nowego szkicu w Arduino IDE), następnie zaktualizuj w kodzie:
 
 ```cpp
 DeviceAddress T_PIEC      = { 0x28, 0x75, 0x02, 0x63, 0xB1, 0x22, 0x08, 0x73 };
@@ -131,7 +131,7 @@ Najczęściej `0x27` lub `0x3F`. Jeśli wyświetlacz nie działa, zmień:
 #define LCD_I2C_ADDR 0x3F
 ```
 
-Możesz też skorzystać z skriptu skanującego I2C (`scan_i2c.ino`).
+Możesz też skorzystać ze szkicu skanującego I2C `scan_i2c.ino` (kod w sekcji [Szkice pomocnicze](#-szkice-pomocnicze)).
 
 ### 6. Wgrywanie
 
@@ -190,7 +190,7 @@ Aktualizacja co 2 sekundy:
 | `⚠` | Alarm aktywny |
 | `°` | Stopień temperatury |
 
-### Stawy statusu (prawа strona linii 2)
+### Stany statusu (prawa strona linii 2)
 
 | Status | Znaczenie |
 |--------|-----------|
@@ -399,11 +399,11 @@ overheatActive włącza się po 2 kolejnych odczytach >= 75°C (~2 s)
 |---------|-------------------|-------------|
 | LCD: `NoWiFi`, brak dashboardu | Brak WiFi | Sprawdź SSID, hasło, zasięg (2.4GHz!). Alarm działa dalej |
 | Czujniki pokazują -127°C | `DEVICE_DISCONNECTED` | Sprawdź okablowanie, pull-up 4.7kΩ, adres |
-| Wyświetlacz ciemny | Bły adres I2C | Zmień `LCD_I2C_ADDR` na `0x3F` |
-| Wyświetlacz bez tekstu | Błędne kontrast | Fizycznie dostosuj potencjometr na modułu I2C |
+| Wyświetlacz ciemny | Błędny adres I2C | Zmień `LCD_I2C_ADDR` na `0x3F` |
+| Wyświetlacz bez tekstu | Źle ustawiony kontrast | Wyreguluj potencjometr na module I2C |
 | Alarm ~20s po starcie | Czujnik pieca nie odpowiada | Sprawdź okablowanie i adres czujnika pieca |
 | Losowe NAN na czujnikach | Async + delay | Już naprawione (`setWaitForConversion(true)`) |
-| Wykres nie się ładuje | Brak internetu | Chart.js ładuje się z CDN — wymagane połączenie |
+| Pusty wykres („Brak danych”) | Historia jeszcze pusta | Pierwszy punkt zapisuje się 60 s po starcie – odczekaj minutę |
 | Heap < 20KB | Memory leak | Sprawdź uptime — może wymagać restartu |
 
 ---
@@ -411,12 +411,18 @@ overheatActive włącza się po 2 kolejnych odczytach >= 75°C (~2 s)
 ## 📁 Struktura projektu
 
 ```
-monitor-kotlowni/
-├── monitor_kotlowni.ino     # Główny kod aplikacji
-├── scan_sensors.ino          # Skript skanowania DS18B20
-├── scan_i2c.ino              # Skript skanowania magistrali I2C
+TemperatureMonitor/
+├── TemperatureMonitor.ino    # Firmware ESP8266 (czujniki, alarm, LCD, API, wbudowany dashboard)
+├── secrets.h.example         # Szablon danych WiFi i PIN-u – skopiuj jako secrets.h (poza repo)
+├── frontend/                 # Dashboard React/Vite (opcjonalny, łączy się z API urządzenia)
+├── docs/AUDIT.md             # Audyt projektu
+├── PROJECT.md, ANALYSIS.md   # Dokumentacja projektu i analiza firmware
 └── README.md                 # Ten plik
 ```
+
+## 🧰 Szkice pomocnicze
+
+Poniższe szkice nie są osobnymi plikami w repozytorium. Aby ich użyć, utwórz nowy szkic w Arduino IDE, wklej kod i wgraj go na ESP8266, a wynik odczytaj w Monitorze portu szeregowego (115200 bodów). Potem wgraj z powrotem `TemperatureMonitor.ino`.
 
 ### scan_sensors.ino
 

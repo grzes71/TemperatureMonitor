@@ -16,13 +16,13 @@ describe('fetchHistory', () => {
   it('calls /api/data?n=60 by default', async () => {
     fetch.mockResolvedValue(mockJson([]));
     await fetchHistory();
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/data?n=60'));
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/data?n=60'), expect.anything());
   });
 
   it('calls /api/data?n=30 when n=30', async () => {
     fetch.mockResolvedValue(mockJson([]));
     await fetchHistory(30);
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/data?n=30'));
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/data?n=30'), expect.anything());
   });
 
   it('returns parsed JSON array on success', async () => {
@@ -43,7 +43,7 @@ describe('fetchStatus', () => {
   it('calls /api/status', async () => {
     fetch.mockResolvedValue(mockJson({}));
     await fetchStatus();
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/status'));
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/status'), expect.anything());
   });
 
   it('returns parsed status object on success', async () => {

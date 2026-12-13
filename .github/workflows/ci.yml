@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (lint, testy, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx vitest run
+      - run: npm run build
+
+  firmware:
+    name: Firmware (kompilacja ESP8266)
+    runs-on: ubuntu-latest
+    env:
+      ESP8266_INDEX: https://github.com/esp8266/Arduino/releases/download/3.1.2/package_esp8266com_index.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Rdzeń ESP8266 i biblioteki
+        run: |
+          arduino-cli core update-index --additional-urls "$ESP8266_INDEX"
+          arduino-cli core install esp8266:esp8266@3.1.2 --additional-urls "$ESP8266_INDEX"
+          arduino-cli lib install "OneWire@2.3.8" "DallasTemperature@4.1.0" "LiquidCrystal I2C@1.1.2"
+      - name: Kompilacja (secrets.h z szablonu)
+        run: |
+          # Szkic musi leżeć w katalogu o tej samej nazwie co plik .ino
+          mkdir -p "$RUNNER_TEMP/TemperatureMonitor"
+          cp TemperatureMonitor.ino "$RUNNER_TEMP/TemperatureMonitor/"
+          cp secrets.h.example "$RUNNER_TEMP/TemperatureMonitor/secrets.h"
+          arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 --warnings default \
+            --additional-urls "$ESP8266_INDEX" "$RUNNER_TEMP/TemperatureMonitor"
