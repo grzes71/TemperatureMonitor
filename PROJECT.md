@@ -617,7 +617,7 @@ System monitoringu temperatury kotłowni centralnego ogrzewania oparty na mikrok
 - **Monitoring w czasie rzeczywistym** trzech punktów pomiarowych (co 2 sekundy)
 - **Wyświetlacz LCD I2C** 2×16 z podświetleniem sterowanym przyciskiem
 - **System alarmowy** przy przekroczeniu progu temperatury lub awarii czujnika
-- **Interfejs webowy** z wizualizacją danych (Chart.js)
+- **Interfejs webowy** z wizualizacją danych (wykres rysowany lokalnie na `<canvas>`, bez CDN)
 - **Historię pomiarów** do 24 godzin (1440 rekordów)
 - **API RESTful** z pełną obsługą CORS
 

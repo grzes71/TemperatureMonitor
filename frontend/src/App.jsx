@@ -22,7 +22,7 @@ function silenceErrorMessage(err) {
   return 'Nie udało się wyciszyć alarmu';
 }
 
-const fetchHistory60 = () => fetchHistory(60);
+const fetchHistory60 = (signal) => fetchHistory(60, signal);
 
 export default function App() {
   const {

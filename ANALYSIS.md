@@ -300,13 +300,13 @@ After 3 failures, `checkWiFi()` skips further reconnect attempts and just waits.
 
 | Slot | Symbol | Byte pattern | Used in |
 |------|--------|--------------|---------|
-| 0 | ♥ | `00 12 3F 3F 1E 0C 00 00` | ❌ Defined but never displayed |
-| 1 | ↑ | `04 0E 1D 04 04 04 04 00` | Trend up (`getTrendSymbol`) |
-| 2 | ↓ | `00 04 04 04 04 1D 0E 04` | Trend down (`getTrendSymbol`) |
-| 3 | ⚠ | `08 1C 22 22 3E 2A 3E 00` | Alarm status |
+| 0 | — | (unused) | Left empty: char code 0 would terminate a `String`/`char*` |
+| 1 | ↑ | `04 0E 15 04 04 04 04 00` | Trend up (`getTrendSymbol`) |
+| 2 | ↓ | `00 04 04 04 04 15 0E 04` | Trend down (`getTrendSymbol`) |
+| 3 | ⚠ | `04 0E 1B 1B 1F 1B 1F 00` | Alarm status (triangle with `!`) |
 | 4 | ° | `06 09 09 06 00 00 00 00` | After temperature values |
 
-The heart (slot 0) is defined in `createLcdSymbols()` but never referenced in any display code — it's dead code.
+HD44780 uses only the 5 low bits of each row. The former heart glyph (slot 0, unused) and the warning glyph set bit 5, and the arrows had an asymmetric `1D` row; all of this was fixed (audit F-15).
 
 ### Display layout
 
@@ -466,7 +466,9 @@ ZASILANIE and POWROT don't set `firstReadDone`, so even if they work, the flag s
 
 ---
 
-### Bug: Ring buffer overflow edge case
+### ~~Bug: Ring buffer overflow edge case~~ (not a bug)
+
+> **Correction (audit F-24):** this scenario cannot happen. When `histCount >= MAX_HISTORY` the condition `histCount < MAX_HISTORY` is false, so the `else` branch runs and nothing is written past the array. The text below is kept for reference only.
 
 ```cpp
 void saveToHistory() {

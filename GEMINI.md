@@ -3,15 +3,15 @@
 ## 🚀 Tech Stack
 - **Language:** C++ (Arduino)
 - **Platform:** ESP8266 (NodeMCU / Wemos D1 Mini)
-- **Microcontroller:** ARM Cortex-M3, 4MB Flash, 160 MHz
+- **Microcontroller:** Tensilica Xtensa L106 (32-bit), 80/160 MHz, ~80 KB DRAM, 4MB Flash (NodeMCU)
 - **Database:** Ring buffer (1440 records = 24h history)
 - **Web Framework:** ESP8266WebServer (built-in)
-- **Frontend:** AJAX + Chart.js (HTML inline w kodzie)
+- **Frontend:** AJAX + własny wykres na `<canvas>` (HTML inline w kodzie, bez CDN); osobna aplikacja React/Vite w `frontend/`
 
 ## 🏗️ Project Structure
 ```
 TemperatureMonitor/
-├── TemperatureMonitor.ino          # Główny kod (1000+ linii)
+├── TemperatureMonitor.ino          # Główny kod (~950 linii)
 │   ├── WiFi config + reconnect logic
 │   ├── REST API endpoints (/api/data, /api/status, /api/alarm/silence)
 │   ├── Temperature sensors (DS18B20 x3)
@@ -26,7 +26,7 @@ TemperatureMonitor/
 ## 🛠️ Coding Standards & Preferences
 - Używaj **C++ (Arduino style)** — `setup()` i `loop()` funkcje
 - Wszystkie **stałe definiuj jako `#define`** (np. `#define BUZZER_PIN D6`, `#define TEMP_ALARM_THRESHOLD 75`)
-- Wszystkie **zmienne globalne z prefiksem typu** (np. `volatile float lastTempPiec`, `static unsigned long lastCheck`)
+- Wszystkie **zmienne globalne z prefiksem typu** (np. `float lastTempPiec`, `static unsigned long lastCheck`)
 - **Komentarze w angielskim**, zwłaszcza w kodzie — polskie komentarze tylko dla sekcji konfiguracyjnych
 - **Dokumentuj funkcje komentarzem** bezpośrednio nad deklaracją:
   ```cpp
@@ -40,7 +40,7 @@ TemperatureMonitor/
 
 ## ⚠️ Important Rules
 - **Nigdy nie modyfikuj adresy MAC czujników DS18B20** — są one unikalne i zweryfikowane fizycznie
-- **Buffy History** — zawsze ring buffer, nigdy nie dynamiczne allokacje (RAM = 160KB)
+- **Buffy History** — zawsze ring buffer, nigdy nie dynamiczne allokacje (~80 KB DRAM na dane)
 - **WiFi reconnect** — Zawsze nieblokujący (bez pętli `while` czekających na WiFi); alarm i czujniki muszą działać bez WiFi, także od startu. 3 szybkie próby, potem co 5 min; restart dopiero po 30 min bez WiFi i nigdy w trakcie alarmu
 - **Watchdog timer** — Zawsze włączony (software WDT ~3,2 s, hardware ~8 s; argument `ESP.wdtEnable()` jest ignorowany) + feed w loop/długich operacjach
 - **Alarm logic** — awaria czujnika pieca = `sensorErrorsPiec > SENSOR_FAIL_THRESHOLD` (bez flagi `firstReadDone`, która blokowała alarm przy czujniku uszkodzonym od startu); wspólna funkcja `isAlarmActive()`
