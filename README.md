@@ -13,9 +13,9 @@ System monitoringu temperatury kotłowni centralnego ogrzewania na ESP8266 z wy�
 
 - **Monitor temperatury** — 3 czujniki DS18B20 (Piec, Zasilanie, Powrót), odczyt co 2 sekundy
 - **Alarm dźwiękowy** — buzzer przy temp ≥ 75°C lub przy awarii czujnika
-- **Wyświetlacz LCD** — HD44780 I2C 2×16, trendy temperatur (↑↓), status alarmu
-- **Interfejs webowy** — responsywny dashboard z wykresem (rysowany lokalnie, działa bez internetu) oraz osobna aplikacja React w `frontend/`
-- **API RESTful** — z pełną obsługą CORS
+- **Wyświetlacz LCD** — HD44780 I2C 2×16, trendy temperatur (↑↓), status alarmu; podświetlenie włączane przyciskiem na 30 s
+- **Interfejs webowy** — responsywny dashboard z wykresem (rysowany lokalnie, działa bez internetu) i wyciszaniem alarmu, oraz osobna aplikacja React w `frontend/`
+- **API RESTful** — historia, status i stan alarmu, wyciszanie przez `POST` z PIN-em, pełna obsługa CORS
 - **Historia 24h** — ring buffer, 1440 rekordów (1 na minutę)
 - **WiFi reconnect** — nieblokujący, alarm i pomiary działają także bez WiFi (również od startu)
 - **Diagnostyka** — liczniki błędów czujników, status WiFi, heap monitoring
@@ -43,7 +43,7 @@ ESP8266
 │              │
 │ D1 (SCL) ────┼──── SCL  ┐
 │ D2 (SDA) ────┼──── SDA  ├── HD44780 I2C
-│ 3.3V ────────┼──── VCC  │
+│ VIN (5V) ────┼──── VCC  │
 │ GND ─────────┼──── GND  ┘
 │              │
 │ D5 ──────────┼──── Data ┐
@@ -70,6 +70,11 @@ ESP8266
 | D5 | GPIO14 | 1-Wire (czujniki DS18B20) |
 | D6 | GPIO12 | Buzzer |
 | D7 | GPIO13 | Przycisk podświetlenia LCD |
+| VIN (5V) | – | Zasilanie wyświetlacza |
+
+> Wyświetlacz z konwerterem I2C zasilaj z 5 V (pin VIN przy zasilaniu ESP z USB); przy 3,3 V napisy są blade.
+> Linie SDA/SCL mogą zostać na 3,3 V. Rezystor 4,7 kΩ między D5 a 3,3 V jest obowiązkowy – bez niego
+> przy pracy WiFi i LCD odczyty 1-Wire zaczynają zwracać błędy.
 
 ---
 
@@ -77,8 +82,9 @@ ESP8266
 
 ### 1. Wymagania programowe
 
-- **Arduino IDE** 1.8.x lub nowsze
-- **ESP8266 Board Package** 3.0.0+
+- **Arduino IDE** 1.8.x lub nowsze (albo `arduino-cli`)
+- **ESP8266 Board Package** 3.1.x (CI kompiluje na `esp8266:esp8266@3.1.2`).
+  Adres menedżera płytek: `https://arduino.esp8266.com/stable/package_esp8266com_index.json`
 
 ### 2. Biblioteki
 
@@ -86,11 +92,11 @@ ESP8266
 Sketch → Include Library → Manage Libraries
 ```
 
-| Biblioteka | Autor | Cel |
-|-----------|-------|-----|
-| OneWire | Paul Stoffregen | Komunikacja z DS18B20 |
-| DallasTemperature | Miles Burton | Odczyt temperatur |
-| LiquidCrystal_I2C | Frank de Rijcke | Wyświetlacz HD44780 I2C |
+| Biblioteka | Autor | Wersja w CI | Cel |
+|-----------|-------|-------------|-----|
+| OneWire | Paul Stoffregen | 2.3.8 | Komunikacja z DS18B20 |
+| DallasTemperature | Miles Burton | 4.1.0 | Odczyt temperatur |
+| LiquidCrystal I2C | Frank de Brabander | 1.1.2 | Wyświetlacz HD44780 I2C |
 
 ### 3. Konfiguracja
 
@@ -101,6 +107,7 @@ Skopiuj szablon `secrets.h.example` jako `secrets.h` (w katalogu ze szkicem) i w
 #define WIFI_SSID     "TWOJA_SIEC_WIFI"
 #define WIFI_PASSWORD "TWOJE_HASLO"
 #define ALARM_PIN     "1234"   // PIN do wyciszania alarmu przez WWW (opcjonalny)
+// #define CORS_ALLOW_ORIGIN "http://192.168.1.10:5173"  // opcjonalnie zamiast "*"
 ```
 
 Bez pliku `secrets.h` kompilacja zatrzyma się z czytelnym komunikatem.
@@ -147,14 +154,17 @@ Możesz też skorzystać ze szkicu skanującego I2C `scan_i2c.ino` (kod w sekcji
 
 ## 📱 Interfejs webowy
 
-Po zalogowaniu się do sieci otwórz `http://[IP_ESP]` w przeglądarce:
+Wbudowany dashboard jest serwowany przez ESP. Otwórz `http://[IP_ESP]` w przeglądarce w tej samej sieci:
 
 ```
 ┌─────────────────────────────────────────┐
 │         🔥 Monitor Kotłowni             │
 ├─────────────────────────────────────────┤
-│ WiFi: OK | IP: 192.168.1.98 | Up: 5h    │
-│ Heap: 28456 | Records: 324 | Err: 0     │
+│ WiFi: OK | IP: 192.168.1.98 | Uptime: … │
+│ Heap | Records | Reconnects             │
+│ Błędy czujników: Piec:0 Zas:0 Pow:0     │
+├─────────────────────────────────────────┤
+│   ⚠️ ALARM! …        [🔕 Wycisz (10 min)] │  (tylko gdy alarm aktywny)
 ├─────────────────────────────────────────┤
 │  ┌─────────┐ ┌──────────┐ ┌──────────┐ │
 │  │  Kocioł │ │Zasilanie │ │  Powrót  │ │
@@ -168,11 +178,34 @@ Po zalogowaniu się do sieci otwórz `http://[IP_ESP]` w przeglądarce:
 └─────────────────────────────────────────┘
 ```
 
+- Status i temperatury odświeżają się co 5 s (`/api/status`), wykres co 60 s (`/api/data?n=60`).
+- Stan alarmu (komunikat, przyczyna, czas wyciszenia) pochodzi z firmware.
+- Przycisk **Wycisz** pojawia się tylko przy aktywnym alarmie; gdy ustawiony jest `ALARM_PIN`,
+  strona pyta o PIN.
+- Wykres jest rysowany własnym kodem na `<canvas>` – strona nie pobiera nic z internetu.
+
+### Aplikacja React (`frontend/`)
+
+Opcjonalny, rozbudowany dashboard (React 19 + Vite), który łączy się z API urządzenia.
+Adres ESP ustawiasz w `frontend/.env.local`:
+
+```bash
+VITE_ESP_URL=http://192.168.1.98   # domyślna wartość
+```
+
+```bash
+cd frontend
+npm ci
+npm run dev        # serwer deweloperski
+npx vitest run     # testy
+npm run build      # wersja produkcyjna w frontend/dist
+```
+
 ---
 
 ## 📺 Wyświetlacz LCD
 
-Aktualizacja co 2 sekundy:
+Aktualizacja co 2 sekundy. Podświetlenie włącza przycisk na D7 – gaśnie po 30 s od ostatniego naciśnięcia.
 
 ```
 ┌────────────────┐
@@ -195,9 +228,11 @@ Aktualizacja co 2 sekundy:
 | Status | Znaczenie |
 |--------|-----------|
 | `OK` | Wszystko działa normalnie |
-| `⚠ALARM!` | Przegrzanie lub awaria czujnika |
+| `⚠ALARM!` | Przegrzanie lub awaria czujnika pieca |
 | `MUTED` | Alarm wyciszony (max 10 min) |
 | `NoWiFi` | Brak połączenia sieciowego |
+
+Czujnik bez danych (ponad 10 błędnych odczytów z rzędu) wyświetla się jako `P:ERR`, `Z:ERR` lub `W:ERR`.
 
 ---
 
@@ -205,7 +240,7 @@ Aktualizacja co 2 sekundy:
 
 Baza URL: `http://192.168.1.98`
 
-Wszystkie endpointy wspierają CORS (`Access-Control-Allow-Origin: *`).
+Wszystkie endpointy wspierają CORS (`Access-Control-Allow-Origin`, domyślnie `*`, zmiana przez `CORS_ALLOW_ORIGIN` w `secrets.h`).
 
 ### GET `/api/data?n=60`
 
@@ -335,10 +370,11 @@ CORS preflight — dostępne dla wszystkich endpointów API.
 
 | Zadanie | Interwał | Funkcja |
 |---------|----------|---------|
-| Odczyt czujników + Alarm + LCD | 2s | `readTemperatures()` + `updateLcd()` |
+| Odczyt czujników + Alarm + LCD | 2s | `updateAlarm()` (w tym `readTemperatures()`) + `updateLcd()` |
 | Zapis do historii | 60s | `saveToHistory()` |
 | Sprawdzenie WiFi | 15s | `checkWiFi()` |
-| Update interfejsu web | 30s | JavaScript `setInterval()` |
+| Timeout podświetlenia LCD | 30s | `checkLcdBacklight()` |
+| Odświeżanie dashboardu: status / wykres | 5s / 60s | JavaScript `setInterval()` |
 
 ### Ring Buffer
 
@@ -377,7 +413,7 @@ overheatActive włącza się po 2 kolejnych odczytach >= 75°C (~2 s)
                wyłącza się dopiero przy temp < 72°C (histereza 3°C)
 ```
 
-- Po 10 kolejnych błędach odczytu (~20s) → `lastTempPiec = NAN` → alarm
+- Po ponad 10 kolejnych błędach odczytu (~22s) → `lastTempPiec = NAN` → alarm (`reason: "sensor"`)
 - Próg 10 błędów chroni przed fałszywym alarmem przy starcie i pojedynczych błędach odczytu;
   czujnik uszkodzony od włączenia też wywoła alarm (~22s po starcie)
 - Wyciszenie działa dla obu typów alarmu, auto-reset po 10 minutach lub gdy alarm ustąpi
@@ -398,11 +434,12 @@ overheatActive włącza się po 2 kolejnych odczytach >= 75°C (~2 s)
 | Problem | Możliwa przyczyna | Rozwiązanie |
 |---------|-------------------|-------------|
 | LCD: `NoWiFi`, brak dashboardu | Brak WiFi | Sprawdź SSID, hasło, zasięg (2.4GHz!). Alarm działa dalej |
-| Czujniki pokazują -127°C | `DEVICE_DISCONNECTED` | Sprawdź okablowanie, pull-up 4.7kΩ, adres |
+| Czujnik pokazuje `ERR` (LCD) / `null` (API) | Brak odczytu (`DEVICE_DISCONNECTED`) | Sprawdź okablowanie, pull-up 4.7kΩ, adres |
 | Wyświetlacz ciemny | Błędny adres I2C | Zmień `LCD_I2C_ADDR` na `0x3F` |
 | Wyświetlacz bez tekstu | Źle ustawiony kontrast | Wyreguluj potencjometr na module I2C |
 | Alarm ~20s po starcie | Czujnik pieca nie odpowiada | Sprawdź okablowanie i adres czujnika pieca |
-| Losowe NAN na czujnikach | Async + delay | Już naprawione (`setWaitForConversion(true)`) |
+| Wyciszenie zwraca `403` / `429` | Błędny PIN / blokada po 5 próbach | Sprawdź `ALARM_PIN` w `secrets.h`, odczekaj 60 s |
+| Wyświetlacz zgasł | Timeout podświetlenia (30 s) | Naciśnij przycisk na D7 |
 | Pusty wykres („Brak danych”) | Historia jeszcze pusta | Pierwszy punkt zapisuje się 60 s po starcie – odczekaj minutę |
 | Heap < 20KB | Memory leak | Sprawdź uptime — może wymagać restartu |
 
@@ -415,6 +452,7 @@ TemperatureMonitor/
 ├── TemperatureMonitor.ino    # Firmware ESP8266 (czujniki, alarm, LCD, API, wbudowany dashboard)
 ├── secrets.h.example         # Szablon danych WiFi i PIN-u – skopiuj jako secrets.h (poza repo)
 ├── frontend/                 # Dashboard React/Vite (opcjonalny, łączy się z API urządzenia)
+├── .github/workflows/ci.yml  # CI: lint/testy/build frontendu + kompilacja firmware
 ├── docs/AUDIT.md             # Audyt projektu
 ├── PROJECT.md, ANALYSIS.md   # Dokumentacja projektu i analiza firmware
 ├── AGENTS.md, CLAUDE.md      # Wytyczne dla agentów AI
