@@ -417,6 +417,7 @@ TemperatureMonitor/
 ├── frontend/                 # Dashboard React/Vite (opcjonalny, łączy się z API urządzenia)
 ├── docs/AUDIT.md             # Audyt projektu
 ├── PROJECT.md, ANALYSIS.md   # Dokumentacja projektu i analiza firmware
+├── AGENTS.md, CLAUDE.md      # Wytyczne dla agentów AI
 └── README.md                 # Ten plik
 ```
 
