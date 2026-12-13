@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 vi.mock('chart.js', () => ({
@@ -43,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 /** fetch returns history for /api/data and status for /api/status */
@@ -100,6 +101,82 @@ describe('App', () => {
     mockBothApis(makeRecords(65), makeStatus({ sensorErrors: { piec: 11, zasilanie: 0, powrot: 0 } }));
     render(<App />);
     await waitFor(() => expect(screen.getByText(/ALARM!/)).toBeInTheDocument());
+  });
+
+  it('does not show alarm banner when only zasilanie >= 75°C (firmware alarms on piec only)', async () => {
+    mockBothApis(makeRecords(65, 80, 45), makeStatus());
+    render(<App />);
+    await waitFor(() => expect(screen.getByText('Kocioł')).toBeInTheDocument());
+    expect(screen.queryByText(/ALARM!/)).not.toBeInTheDocument();
+  });
+
+  it('does not show alarm banner for sensor errors on non-boiler sensors', async () => {
+    mockBothApis(makeRecords(65), makeStatus({ sensorErrors: { piec: 0, zasilanie: 20, powrot: 0 } }));
+    render(<App />);
+    await waitFor(() => expect(screen.getByText('Kocioł')).toBeInTheDocument());
+    expect(screen.queryByText(/ALARM!/)).not.toBeInTheDocument();
+  });
+
+  it('uses alarm state reported by firmware (sensor fault)', async () => {
+    mockBothApis(makeRecords(65), makeStatus({
+      temps: { piec: null, zasilanie: 55, powrot: 45 },
+      alarm: { active: true, reason: 'sensor', silenced: false, silenceLeft: 0, threshold: 75 },
+    }));
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/Awaria czujnika pieca/)).toBeInTheDocument());
+    expect(screen.getByText('Brak danych')).toBeInTheDocument();
+  });
+
+  it('hides alarm banner when firmware says no alarm, even if history shows 75°C', async () => {
+    mockBothApis(makeRecords(75), makeStatus({
+      temps: { piec: 71, zasilanie: 55, powrot: 45 },
+      alarm: { active: false, reason: null, silenced: false, silenceLeft: 0, threshold: 75 },
+    }));
+    render(<App />);
+    await waitFor(() => expect(screen.getByText('71°C')).toBeInTheDocument());
+    expect(screen.queryByText(/ALARM!/)).not.toBeInTheDocument();
+  });
+
+  it('shows current temperatures from /api/status instead of history', async () => {
+    mockBothApis(makeRecords(60, 50, 40), makeStatus({
+      temps: { piec: 66.5, zasilanie: 52.25, powrot: 41 },
+    }));
+    render(<App />);
+    await waitFor(() => expect(screen.getByText('67°C')).toBeInTheDocument());
+    expect(screen.getByText('52°C')).toBeInTheDocument();
+  });
+
+  it('sends the PIN with POST when firmware requires it', async () => {
+    mockBothApis(makeRecords(65), makeStatus({
+      pinRequired: true,
+      alarm: { active: true, reason: 'overheat', silenced: false, silenceLeft: 0, threshold: 75 },
+    }));
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => screen.getByLabelText('PIN'));
+    await user.type(screen.getByLabelText('PIN'), '4321');
+    await user.click(screen.getByRole('button', { name: /Wycisz alarm/ }));
+    await waitFor(() => {
+      const call = fetch.mock.calls.find((c) => c[0].includes('/api/alarm/silence'));
+      expect(call[1]).toMatchObject({ method: 'POST', headers: { 'X-Alarm-Pin': '4321' } });
+    });
+  });
+
+  it('shows error when PIN is wrong', async () => {
+    fetch.mockImplementation((url) => {
+      if (url.includes('/api/data')) return mockJson(makeRecords(65));
+      if (url.includes('/api/status')) return mockJson(makeStatus({
+        pinRequired: true,
+        alarm: { active: true, reason: 'overheat', silenced: false, silenceLeft: 0, threshold: 75 },
+      }));
+      return mockError(403);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => screen.getByLabelText('PIN'));
+    await user.type(screen.getByLabelText('PIN'), '0000');
+    await user.click(screen.getByRole('button', { name: /Wycisz alarm/ }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Błędny PIN'));
   });
 
   it('calls silence endpoint and updates status on silence button click', async () => {

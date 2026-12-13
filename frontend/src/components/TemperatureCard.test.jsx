@@ -48,4 +48,9 @@ describe('TemperatureCard', () => {
     render(<TemperatureCard label="Kocioł" value={60} />);
     expect(screen.queryByText('Brak danych')).not.toBeInTheDocument();
   });
+
+  it('uses the alarm prop instead of the threshold when given', () => {
+    render(<TemperatureCard label="Zasilanie" value={80} alarm={false} />);
+    expect(screen.queryByText(/Alarm/)).not.toBeInTheDocument();
+  });
 });

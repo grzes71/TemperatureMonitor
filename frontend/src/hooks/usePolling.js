@@ -25,6 +25,10 @@ export function usePolling(fetchFn, intervalMs) {
   }, [fetchFn]);
 
   useEffect(() => {
+    // run() ustawia stan dopiero po `await fetchFn()`, czyli asynchronicznie –
+    // to typowa synchronizacja z zewnętrznym systemem (ESP8266), a nie
+    // kaskadowy setState, przed którym chroni ta reguła.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     run();
     timerRef.current = setInterval(run, intervalMs);
     return () => clearInterval(timerRef.current);

@@ -26,6 +26,17 @@ Skoro masz już 3 czujniki na jednej linii, przypominam o rezystorze 4.7kΩ mię
 const char* ssid = WIFI_SSID;
 const char* password = WIFI_PASSWORD;
 
+// PIN wymagany do wyciszenia alarmu przez WWW/API (nagłówek X-Alarm-Pin).
+// Ustaw go w secrets.h: #define ALARM_PIN "1234". Pusty PIN = bez sprawdzania
+// (wyciszenie nadal wymaga POST, więc nie wywoła go zwykły link ani <img>).
+#ifndef ALARM_PIN
+#define ALARM_PIN ""
+#endif
+// Origin dozwolony w CORS (np. "http://192.168.1.10:5173"). Domyślnie "*".
+#ifndef CORS_ALLOW_ORIGIN
+#define CORS_ALLOW_ORIGIN "*"
+#endif
+
 IPAddress local_IP(192, 168, 1, 98);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
@@ -63,12 +74,16 @@ DeviceAddress T_PIEC      = { 0x28, 0x75, 0x02, 0x63, 0xB1, 0x22, 0x08, 0x73 };
 ESP8266WebServer server(80);
 
 // ====== 3. HISTORIA – RING BUFFER ======
+// ts jako uint32_t (a nie time_t, który w ESP8266 core 3.x ma 64 bity):
+// 7 B na wpis zamiast 11 B (1440 wpisów = ~10 KB RAM) i zapas do 2106 r.
 struct __attribute__((packed)) Entry {
-  time_t ts;
+  uint32_t ts;
   int8_t tPiec;
   int8_t tZas;
   int8_t tPow;
 };
+
+static_assert(sizeof(Entry) == 7, "Entry powinien miec 7 B");
 
 const int MAX_HISTORY = 1440;
 Entry history[MAX_HISTORY];
@@ -82,6 +97,14 @@ int overheatReadings = 0;          // Kolejne odczyty >= TEMP_ALARM_THRESHOLD
 bool alarmSilenced = false;
 unsigned long alarmSilenceStart = 0;
 const unsigned long ALARM_SILENCE_TIME = 10UL * 60UL * 1000UL;
+
+// Ochrona PIN-u przed zgadywaniem: po PIN_MAX_FAILURES błędnych próbach
+// kolejne są odrzucane przez PIN_LOCKOUT_TIME.
+const int PIN_MAX_FAILURES = 5;
+const unsigned long PIN_LOCKOUT_TIME = 60UL * 1000UL;
+int pinFailures = 0;
+unsigned long pinLockoutStart = 0;
+bool pinLockedOut = false;
 
 // Cache temperatur
 float lastTempPiec = NAN;
@@ -129,8 +152,14 @@ const int MAX_RECONNECT_ATTEMPTS = 3;
 const unsigned long WIFI_SLOW_RETRY_INTERVAL = 5UL * 60UL * 1000UL;
 
 // ====== 6. WATCHDOG + NTP ======
+// Uwaga: w ESP8266 Arduino argument ESP.wdtEnable() jest IGNOROWANY – czasów
+// watchdoga nie da się ustawić. Działają dwa stałe watchdogi:
+//  - programowy (software WDT): ~3,2 s bez ESP.wdtFeed()/yield()/delay(),
+//  - sprzętowy (hardware WDT): ~8 s, gdy programowy też nie zadziała.
+// Dlatego żadna operacja w loop() nie może blokować dłużej niż ~3 s bez
+// karmienia watchdoga (yield()/delay() też go karmią).
 void enableWatchdog() {
-  ESP.wdtEnable(8000);
+  ESP.wdtEnable(0);  // wartość bez znaczenia (patrz komentarz wyżej)
 }
 
 // Znaki specjalne dla wyświetlacza LCD
@@ -294,10 +323,41 @@ String getWiFiStatusString() {
 
 // ====== 8. POMIARY ======
 
-// Cache poprzednich temperatur (do wyświetlania trendów na LCD)
-float prevTempPiec = NAN;
-float prevTempZas  = NAN;
-float prevTempPow  = NAN;
+// Trend temperatury (strzałki na LCD): bieżący odczyt porównujemy ze średnią
+// z ostatnich TREND_WINDOW odczytów (~60 s przy pomiarze co 2 s). Próg
+// TREND_THRESHOLD jest większy niż szum/krok czujnika (0,25 °C), więc
+// strzałki nie migają losowo. Trend pokazujemy dopiero przy pełnym oknie.
+const int TREND_WINDOW = 30;
+const float TREND_THRESHOLD = 0.4f;
+
+struct TrendBuffer {
+  float values[TREND_WINDOW];
+  int next = 0;
+  int count = 0;
+};
+
+TrendBuffer trendPiec, trendZas, trendPow;
+
+// Dodaje odczyt do okna; brak danych (NAN) zeruje okno, żeby po awarii
+// czujnika trend nie był liczony ze starych wartości.
+void trendAdd(TrendBuffer &b, float t) {
+  if (isnan(t)) {
+    b.count = 0;
+    b.next = 0;
+    return;
+  }
+  b.values[b.next] = t;
+  b.next = (b.next + 1) % TREND_WINDOW;
+  if (b.count < TREND_WINDOW) b.count++;
+}
+
+// Średnia z okna albo NAN, gdy okno nie jest jeszcze pełne
+float trendAverage(const TrendBuffer &b) {
+  if (b.count < TREND_WINDOW) return NAN;
+  float sum = 0;
+  for (int i = 0; i < TREND_WINDOW; i++) sum += b.values[i];
+  return sum / TREND_WINDOW;
+}
 
 // DS18B20 zwraca dokładnie 85,0 °C po zaniku zasilania czujnika lub przy
 // niedokończonej konwersji. Taki odczyt uznajemy za błędny, jeśli nie mamy
@@ -332,6 +392,10 @@ void readTemperatures() {
   processReading(sensors.getTempC(T_PIEC),      lastTempPiec, sensorErrorsPiec);
   processReading(sensors.getTempC(T_ZASILANIE), lastTempZas,  sensorErrorsZas);
   processReading(sensors.getTempC(T_POWROT),    lastTempPow,  sensorErrorsPow);
+
+  trendAdd(trendPiec, lastTempPiec);
+  trendAdd(trendZas,  lastTempZas);
+  trendAdd(trendPow,  lastTempPow);
 }
 
 // Aktualizacja stanu przegrzania (histereza + potwierdzenie kolejnymi odczytami).
@@ -380,7 +444,7 @@ void saveToHistory() {
   // Partial records allowed: INT8_MIN (-128) is sentinel for missing sensor data
   Entry e;
   time_t now = time(nullptr);
-  e.ts    = (now >= 100000) ? now : 0;
+  e.ts    = (now >= 100000) ? (uint32_t)now : 0;
   e.tPiec = isnan(lastTempPiec) ? INT8_MIN : (int8_t)round(lastTempPiec);
   e.tZas  = isnan(lastTempZas)  ? INT8_MIN : (int8_t)round(lastTempZas);
   e.tPow  = isnan(lastTempPow)  ? INT8_MIN : (int8_t)round(lastTempPow);
@@ -419,12 +483,13 @@ String padRight(String s, int len) {
   return s;
 }
 
-// Zwraca symbol trendu (↑ ↓ lub spacja)
-char getTrendSymbol(float current, float previous) {
-  if (isnan(current) || isnan(previous)) return ' ';
-  if (current > previous + 0.3f) return (char)1;   // ↑ (custom char)
-  if (current < previous - 0.3f) return (char)2;   // ↓ (custom char)
-  return ' ';                                       // bez zmiany
+// Zwraca symbol trendu (↑ ↓ lub spacja) względem średniej z ostatnich ~60 s
+char getTrendSymbol(float current, const TrendBuffer &b) {
+  float avg = trendAverage(b);
+  if (isnan(current) || isnan(avg)) return ' ';
+  if (current > avg + TREND_THRESHOLD) return (char)1;   // ↑ (custom char)
+  if (current < avg - TREND_THRESHOLD) return (char)2;   // ↓ (custom char)
+  return ' ';                                             // bez zmiany
 }
 
 void updateLcd() {
@@ -442,7 +507,7 @@ void updateLcd() {
     line1 += (int)round(p);
     line1 += (char)4;   // custom char: stopień °
     line1 += "C";
-    line1 += getTrendSymbol(p, prevTempPiec);
+    line1 += getTrendSymbol(p, trendPiec);
   } else {
     line1 += "P:ERR";
     line1 += ' ';
@@ -456,7 +521,7 @@ void updateLcd() {
     line1 += (int)round(z);
     line1 += (char)4;   // custom char: stopień °
     line1 += "C";
-    line1 += getTrendSymbol(z, prevTempZas);
+    line1 += getTrendSymbol(z, trendZas);
   } else {
     line1 += "Z:ERR";
   }
@@ -473,7 +538,7 @@ void updateLcd() {
     line2 += (int)round(w);
     line2 += (char)4;   // custom char: stopień °
     line2 += "C";
-    line2 += getTrendSymbol(w, prevTempPow);
+    line2 += getTrendSymbol(w, trendPow);
   } else {
     line2 += "W:ERR";
     line2 += ' ';
@@ -495,11 +560,6 @@ void updateLcd() {
   }
 
   lcd.print(padRight(line2, LCD_COLS));
-
-  // Zapisz poprzednie temperatury dla trendu
-  prevTempPiec = p;
-  prevTempZas  = z;
-  prevTempPow  = w;
 }
 
 void showLcdStatus(String line1, String line2) {
@@ -514,7 +574,7 @@ void handleApi() {
   int n = server.hasArg("n") ? server.arg("n").toInt() : 60;
   if (n > histCount) n = histCount;
 
-  server.sendHeader("Access-Control-Allow-Origin", "*");
+  sendCorsHeaders();
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");
   server.sendContent("[");
@@ -546,6 +606,23 @@ void handleApi() {
   server.sendContent("]");
 }
 
+void sendCorsHeaders() {
+  server.sendHeader("Access-Control-Allow-Origin", CORS_ALLOW_ORIGIN);
+}
+
+// Liczba JSON albo null (brak danych z czujnika)
+String jsonTemp(float t) {
+  if (isnan(t)) return "null";
+  return String(t, 2);
+}
+
+// Przyczyna alarmu: "sensor" (awaria czujnika pieca), "overheat" lub null
+const char* alarmReason() {
+  if (sensorErrorsPiec > SENSOR_FAIL_THRESHOLD) return "\"sensor\"";
+  if (overheatActive) return "\"overheat\"";
+  return "null";
+}
+
 void handleStatus() {
   unsigned long s = millis() / 1000;
   char uptime[32];
@@ -563,15 +640,75 @@ void handleStatus() {
   json += "\"piec\":" + String(sensorErrorsPiec) + ",";
   json += "\"zasilanie\":" + String(sensorErrorsZas) + ",";
   json += "\"powrot\":" + String(sensorErrorsPow);
-  json += "}}";
-  server.sendHeader("Access-Control-Allow-Origin", "*");
+  json += "},";
+  // Bieżące odczyty (co 2 s), a nie ostatni wpis historii (co 60 s)
+  json += "\"temps\":{";
+  json += "\"piec\":" + jsonTemp(lastTempPiec) + ",";
+  json += "\"zasilanie\":" + jsonTemp(lastTempZas) + ",";
+  json += "\"powrot\":" + jsonTemp(lastTempPow);
+  json += "},";
+  // Stan alarmu liczony przez firmware – jedyne źródło prawdy dla stron WWW
+  bool active = isAlarmActive();
+  unsigned long silenceLeft = 0;
+  if (alarmSilenced) {
+    unsigned long elapsed = millis() - alarmSilenceStart;
+    if (elapsed < ALARM_SILENCE_TIME) silenceLeft = (ALARM_SILENCE_TIME - elapsed) / 1000;
+  }
+  json += "\"alarm\":{";
+  json += "\"active\":" + String(active ? "true" : "false") + ",";
+  json += "\"reason\":" + String(alarmReason()) + ",";
+  json += "\"silenced\":" + String(alarmSilenced ? "true" : "false") + ",";
+  json += "\"silenceLeft\":" + String(silenceLeft) + ",";
+  json += "\"threshold\":" + String(TEMP_ALARM_THRESHOLD);
+  json += "},";
+  json += "\"pinRequired\":" + String(strlen(ALARM_PIN) > 0 ? "true" : "false");
+  json += "}";
+  sendCorsHeaders();
   server.send(200,"application/json",json);
+}
+
+void sendPreflight(const char* methods) {
+  sendCorsHeaders();
+  server.sendHeader("Access-Control-Allow-Methods", methods);
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type, X-Alarm-Pin");
+  server.send(204);
+}
+
+void handleSilence() {
+  sendCorsHeaders();
+
+  if (pinLockedOut && millis() - pinLockoutStart < PIN_LOCKOUT_TIME) {
+    server.send(429,"application/json","{\"msg\":\"Za duzo blednych prob PIN - sprobuj za minute\",\"silenced\":false}");
+    return;
+  }
+  pinLockedOut = false;
+
+  if (strlen(ALARM_PIN) > 0 && server.header("X-Alarm-Pin") != ALARM_PIN) {
+    if (++pinFailures >= PIN_MAX_FAILURES) {
+      pinFailures = 0;
+      pinLockedOut = true;
+      pinLockoutStart = millis();
+    }
+    server.send(403,"application/json","{\"msg\":\"Bledny PIN\",\"silenced\":false}");
+    return;
+  }
+  pinFailures = 0;
+
+  // Wyciszenie tylko przy aktywnym alarmie (brak "wyciszenia na zapas")
+  if (!isAlarmActive()) {
+    server.send(200,"application/json","{\"msg\":\"Brak aktywnego alarmu - nie ma czego wyciszac\",\"silenced\":false}");
+    return;
+  }
+  alarmSilenced = true;
+  alarmSilenceStart = millis();
+  digitalWrite(BUZZER_PIN, LOW);
+  server.send(200,"application/json","{\"msg\":\"Alarm wyciszony na 10 minut\",\"silenced\":true}");
 }
 
 // ====== 10. HTML ======
 String pageHTML() {
   String h;
-  if (!h.reserve(9500)) return "<html><body>Brak pamieci</body></html>";
+  if (!h.reserve(6000)) return "<html><body>Brak pamieci</body></html>";
 
   h += "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
   h += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
@@ -584,6 +721,7 @@ String pageHTML() {
   h += ".temp{font-size:36px;font-weight:bold}";
   h += ".label{color:#94a3b8;font-size:12px;text-transform:uppercase}";
   h += "#alarm-msg{display:none;color:#ff4d4d;text-align:center;font-weight:bold;margin-bottom:15px;animation:blink 1s infinite}";
+  h += "#alarm-msg.muted{color:#a8a29e;animation:none}";
   h += ".stat-bar{background:#1e293b;border-radius:10px;padding:10px;margin-bottom:15px;font-size:13px;color:#94a3b8}";
   h += "button{padding:10px 20px;border-radius:8px;border:none;background:#334155;color:white;cursor:pointer}";
   h += ".wifi-ok{color:#4ade80}.wifi-warn{color:#fb923c}.wifi-err{color:#f87171}";
@@ -598,7 +736,7 @@ String pageHTML() {
 
   h += "<div id='alarm-msg'>⚠️ ALARM! WYSOKA TEMPERATURA KOTŁA!</div>";
   h += "<div style='text-align:center;margin-bottom:20px'>";
-  h += "<button onclick='silence()' id='btnS'>🔕 Wycisz (10 min)</button></div>";
+  h += "<button onclick='silence()' id='btnS' style='display:none'>🔕 Wycisz (10 min)</button></div>";
 
   h += "<div class='grid'>";
   h += "<div class='card'><div class='label'>Kocioł</div><div class='temp' style='color:#f87171' id='v_piec'>--</div></div>";
@@ -609,24 +747,23 @@ String pageHTML() {
   h += "<div style='background:#1e293b;border-radius:15px;padding:15px;height:350px'><canvas id='c'></canvas></div>";
 
   h += "<script>";
-  h += "const TEMP_THRESHOLD=75;";
-  h += "let chart,ctx=document.getElementById('c').getContext('2d');";
+  h += "let chart,pinReq=false,ctx=document.getElementById('c').getContext('2d');";
   h += "function fT(ts){if(!ts||ts<1600000000)return '';let d=new Date(ts*1000);";
   h += "return d.getHours()+':'+('0'+d.getMinutes()).slice(-2);}";
+  // null (brak danych z czujnika) wyświetlamy jako "--", a nie "null°C"
+  h += "function fC(v){return v==null?'--':Math.round(v)+'°C';}";
 
-  h += "function update(){";
-  h += "fetch('/api/data?n=60').then(r=>r.json()).then(d=>{if(!d.length)return;";
-  h += "let l=d[d.length-1];";
-  h += "v_piec.innerText=l.piec+'°C';";
-  h += "v_zas.innerText=l.zasilanie+'°C';";
-  h += "v_pow.innerText=l.powrot+'°C';";
-  h += "document.getElementById('alarm-msg').style.display=(l.piec>=TEMP_THRESHOLD)?'block':'none';";
+  // Historia (wykres) – zapisywana co 60 s
+  h += "function upData(){";
+  h += "fetch('/api/data?n=60').then(r=>r.json()).then(d=>{";
   h += "chart.data.labels=d.map(x=>fT(x.ts));";
   h += "chart.data.datasets[0].data=d.map(x=>x.piec);";
   h += "chart.data.datasets[1].data=d.map(x=>x.zasilanie);";
   h += "chart.data.datasets[2].data=d.map(x=>x.powrot);";
-  h += "chart.update('none');});";
+  h += "chart.update('none');}).catch(()=>{});}";
 
+  // Status: bieżące temperatury i stan alarmu liczony przez firmware
+  h += "function upStatus(){";
   h += "fetch('/api/status').then(r=>r.json()).then(s=>{";
   h += "let wifiEl=document.getElementById('s_wifi');";
   h += "wifiEl.innerText=s.wifi;";
@@ -639,9 +776,24 @@ String pageHTML() {
   h += "s_err_p.innerText=s.sensorErrors.piec;";
   h += "s_err_z.innerText=s.sensorErrors.zasilanie;";
   h += "s_err_w.innerText=s.sensorErrors.powrot;";
-  h += "btnS.style.opacity=s.silenced?'0.4':'1';});}";
+  h += "v_piec.innerText=fC(s.temps.piec);";
+  h += "v_zas.innerText=fC(s.temps.zasilanie);";
+  h += "v_pow.innerText=fC(s.temps.powrot);";
+  h += "pinReq=s.pinRequired;";
+  h += "let a=s.alarm,m=document.getElementById('alarm-msg');";
+  h += "m.style.display=a.active?'block':'none';";
+  h += "m.className=a.silenced?'muted':'';";
+  h += "m.innerText=(a.silenced?'🔕 Wyciszony ('+Math.ceil(a.silenceLeft/60)+' min): ':'⚠️ ALARM! ')";
+  h += "+(a.reason=='sensor'?'AWARIA CZUJNIKA PIECA!':'WYSOKA TEMPERATURA KOTŁA!');";
+  h += "btnS.style.display=(a.active&&!a.silenced)?'inline-block':'none';";
+  h += "}).catch(()=>{s_wifi.innerText='brak połączenia';s_wifi.className='wifi-err';});}";
 
-  h += "function silence(){fetch('/api/alarm/silence').then(r=>r.json()).then(j=>alert(j.msg));}";
+  // Wyciszenie: POST + PIN (zapamiętany w przeglądarce po poprawnym użyciu)
+  h += "function silence(){let p='';";
+  h += "if(pinReq){p=localStorage.getItem('alarmPin')||prompt('PIN do wyciszenia alarmu:');if(p==null)return;}";
+  h += "fetch('/api/alarm/silence',{method:'POST',headers:{'X-Alarm-Pin':p}}).then(r=>{";
+  h += "if(r.status==403)localStorage.removeItem('alarmPin');else if(r.ok&&p)localStorage.setItem('alarmPin',p);";
+  h += "return r.json();}).then(j=>{alert(j.msg);upStatus();}).catch(()=>alert('Błąd połączenia'));}";
 
   h += "chart=new Chart(ctx,{type:'line',data:{labels:[],datasets:[";
   h += "{label:'Piec',borderColor:'#f87171',tension:0.3,pointRadius:0,data:[]},";
@@ -649,7 +801,7 @@ String pageHTML() {
   h += "{label:'Powrót',borderColor:'#38bdf8',tension:0.3,pointRadius:0,data:[]}";
   h += "]},options:{responsive:true,maintainAspectRatio:false}});";
 
-  h += "update();setInterval(update,30000);</script></body></html>";
+  h += "upData();upStatus();setInterval(upData,60000);setInterval(upStatus,5000);</script></body></html>";
   return h;
 }
 
@@ -723,38 +875,20 @@ void setup() {
   // API endpoints - GET
   server.on("/api/data", HTTP_GET, handleApi);
   server.on("/api/status", HTTP_GET, handleStatus);
+  // Wyciszenie: tylko POST z nagłówkiem X-Alarm-Pin (F-09). GET jest odrzucany,
+  // żeby nie wyciszał alarmu link, <img>, prefetch ani podgląd linku.
+  server.on("/api/alarm/silence", HTTP_POST, handleSilence);
   server.on("/api/alarm/silence", HTTP_GET, [](){
-    server.sendHeader("Access-Control-Allow-Origin", "*");
-    // Wyciszenie tylko przy aktywnym alarmie (brak "wyciszenia na zapas")
-    if (!isAlarmActive()) {
-      server.send(200,"application/json","{\"msg\":\"Brak aktywnego alarmu - nie ma czego wyciszac\",\"silenced\":false}");
-      return;
-    }
-    alarmSilenced = true;
-    alarmSilenceStart = millis();
-    digitalWrite(BUZZER_PIN, LOW);
-    server.send(200,"application/json","{\"msg\":\"Alarm wyciszony na 10 minut\",\"silenced\":true}");
+    sendCorsHeaders();
+    server.sendHeader("Allow", "POST, OPTIONS");
+    server.send(405,"application/json","{\"msg\":\"Uzyj POST\",\"silenced\":false}");
   });
+  server.collectHeaders("X-Alarm-Pin");  // potrzebne, żeby server.header() widział PIN
 
   // CORS preflight - OPTIONS
-  server.on("/api/data", HTTP_OPTIONS, [](){
-    server.sendHeader("Access-Control-Allow-Origin", "*");
-    server.sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-    server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
-    server.send(204);
-  });
-  server.on("/api/status", HTTP_OPTIONS, [](){
-    server.sendHeader("Access-Control-Allow-Origin", "*");
-    server.sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-    server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
-    server.send(204);
-  });
-  server.on("/api/alarm/silence", HTTP_OPTIONS, [](){
-    server.sendHeader("Access-Control-Allow-Origin", "*");
-    server.sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-    server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
-    server.send(204);
-  });
+  server.on("/api/data", HTTP_OPTIONS, [](){ sendPreflight("GET, OPTIONS"); });
+  server.on("/api/status", HTTP_OPTIONS, [](){ sendPreflight("GET, OPTIONS"); });
+  server.on("/api/alarm/silence", HTTP_OPTIONS, [](){ sendPreflight("POST, OPTIONS"); });
 
   server.begin();
   enableWatchdog();

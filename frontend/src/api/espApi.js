@@ -26,12 +26,21 @@ export async function fetchStatus() {
 }
 
 /**
- * Silence the alarm for 10 minutes via /api/alarm/silence.
+ * Silence the alarm for 10 minutes: POST /api/alarm/silence with the PIN
+ * in the X-Alarm-Pin header (the firmware rejects GET).
+ * @param {string} [pin] - PIN configured in firmware (ALARM_PIN), may be empty
  * @returns {Promise<Object>}
  */
-export async function silenceAlarm() {
-  const res = await fetch(`${ESP_BASE_URL}/api/alarm/silence`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+export async function silenceAlarm(pin = '') {
+  const res = await fetch(`${ESP_BASE_URL}/api/alarm/silence`, {
+    method: 'POST',
+    headers: { 'X-Alarm-Pin': pin },
+  });
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 

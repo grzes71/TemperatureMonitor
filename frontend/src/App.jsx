@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { fetchHistory, fetchStatus, silenceAlarm, ESP_HOST } from './api/espApi';
 import { usePolling } from './hooks/usePolling';
 import TemperatureCard from './components/TemperatureCard';
@@ -6,10 +6,21 @@ import AlarmBanner from './components/AlarmBanner';
 import StatusBar from './components/StatusBar';
 import HistoryChart from './components/HistoryChart';
 import { LoadingSpinner, ErrorMessage } from './components/LoadingSpinner';
+import { getAlarmState, getCurrentTemps } from './alarmState';
 import styles from './App.module.css';
 
-const TEMP_ALARM_THRESHOLD = 75;
-const POLL_INTERVAL = 30_000;
+// Status (bieżące temperatury + stan alarmu) odświeżamy częściej niż
+// historię, która w firmware zapisywana jest co 60 s.
+const STATUS_POLL_INTERVAL = 10_000;
+const HISTORY_POLL_INTERVAL = 60_000;
+const PIN_STORAGE_KEY = 'alarmPin';
+
+function silenceErrorMessage(err) {
+  if (err?.status === 403) return 'Błędny PIN';
+  if (err?.status === 429) return 'Za dużo błędnych prób PIN – spróbuj za minutę';
+  if (err?.status === 405) return 'Firmware nie obsługuje wyciszania przez POST – zaktualizuj ESP8266';
+  return 'Nie udało się wyciszyć alarmu';
+}
 
 const fetchHistory60 = () => fetchHistory(60);
 
@@ -19,36 +30,31 @@ export default function App() {
     loading: histLoading,
     error: histError,
     refresh: refreshHist,
-  } = usePolling(fetchHistory60, POLL_INTERVAL);
+  } = usePolling(fetchHistory60, HISTORY_POLL_INTERVAL);
 
   const {
     data: status,
     loading: statusLoading,
     error: statusError,
     refresh: refreshStatus,
-  } = usePolling(fetchStatus, POLL_INTERVAL);
+  } = usePolling(fetchStatus, STATUS_POLL_INTERVAL);
 
-  const handleSilence = useCallback(async () => {
+  const [silenceError, setSilenceError] = useState(null);
+
+  const handleSilence = useCallback(async (pin = '') => {
+    setSilenceError(null);
     try {
-      await silenceAlarm();
+      await silenceAlarm(pin);
+      if (pin) localStorage.setItem(PIN_STORAGE_KEY, pin);
       refreshStatus();
-    } catch {
-      // silently ignore — next poll will update status
+    } catch (err) {
+      if (err?.status === 403) localStorage.removeItem(PIN_STORAGE_KEY);
+      setSilenceError(silenceErrorMessage(err));
     }
   }, [refreshStatus]);
 
-  // Derive current temps from latest history record
-  const latest = records?.[records.length - 1] ?? null;
-  const tempPiec = latest?.piec ?? null;
-  const tempZas = latest?.zasilanie ?? null;
-  const tempPow = latest?.powrot ?? null;
-
-  const isAlarm =
-    (tempPiec !== null && tempPiec >= TEMP_ALARM_THRESHOLD) ||
-    (tempZas  !== null && tempZas  >= TEMP_ALARM_THRESHOLD) ||
-    (tempPow  !== null && tempPow  >= TEMP_ALARM_THRESHOLD) ||
-    (status?.sensorErrors &&
-      Object.values(status.sensorErrors).some((e) => e > 10));
+  const temps = getCurrentTemps(status, records);
+  const alarm = getAlarmState(status, temps.piec);
 
   const isLoading = histLoading && statusLoading;
   const combinedError = histError || statusError;
@@ -72,15 +78,24 @@ export default function App() {
       {!isLoading && (
         <>
           <AlarmBanner
-            active={isAlarm}
-            silenced={status?.silenced ?? false}
+            active={alarm.active}
+            silenced={alarm.silenced}
+            reason={alarm.reason}
+            silenceLeft={alarm.silenceLeft}
+            pinRequired={status?.pinRequired ?? false}
+            savedPin={localStorage.getItem(PIN_STORAGE_KEY) ?? ''}
+            error={silenceError}
             onSilence={handleSilence}
           />
 
           <div className={styles.cards}>
-            <TemperatureCard label="Kocioł" value={tempPiec} />
-            <TemperatureCard label="Zasilanie" value={tempZas} />
-            <TemperatureCard label="Powrót" value={tempPow} />
+            <TemperatureCard
+              label="Kocioł"
+              value={temps.piec}
+              alarm={alarm.active && alarm.reason === 'overheat'}
+            />
+            <TemperatureCard label="Zasilanie" value={temps.zasilanie} alarm={false} />
+            <TemperatureCard label="Powrót" value={temps.powrot} alarm={false} />
           </div>
 
           <StatusBar status={status} />

@@ -31,7 +31,7 @@ flowchart LR
     C -->|success| D[Sensor Init\n10-bit resolution]
     C -->|fail| D
     D --> E[Register Routes\nREST API + HTML]
-    E --> F[Enable Watchdog\n8s timeout]
+    E --> F[Enable Watchdog\nSW ~3.2s / HW ~8s]
 ```
 
 ### Step-by-step breakdown
@@ -48,14 +48,14 @@ flowchart LR
 | Sensor init | `sensors.begin()`, `setResolution(10)` | ~200ms | N/A |
 | First reading | `readTemperatures()` | ~188ms | N/A |
 | Routes | `server.on(...)` for all endpoints | instant | N/A |
-| Watchdog | `ESP.wdtEnable(8000)` | instant | N/A |
+| Watchdog | `ESP.wdtEnable(0)` (argument ignored) | instant | N/A |
 
 ### Key details
 
 - **WiFi failure = boot loop** — If WiFi can't connect during startup, the ESP restarts after 2 seconds. If the network is down, the device will restart forever.
 - **NTP failure is non-critical** — `initTime()` has a 15s timeout but no restart. If NTP fails, `time(nullptr)` returns a value < 100000, and all history timestamps become `0`.
 - **`firstReadDone` starts as `false`** — This is critical: it prevents the alarm from triggering on the initial `NAN` values before the first sensor reading completes.
-- **Watchdog enabled last** — 8-second timeout. Every blocking operation that exceeds 8s must feed the watchdog manually (WiFi reconnect does this every 500ms).
+- **Watchdog enabled last** — the timeout argument of `ESP.wdtEnable()` is ignored by the ESP8266 Arduino core. The software WDT fires after ~3.2 s and the hardware WDT after ~8 s without `ESP.wdtFeed()`/`yield()`/`delay()`, so no operation may block for more than ~3 s without feeding it.
 
 ---
 
@@ -99,14 +99,14 @@ Every 60000ms (guarded by static `lastHistorySave`):
 
 ```cpp
 struct __attribute__((packed)) Entry {
-    time_t ts;      // 4 bytes — Unix timestamp
+    uint32_t ts;    // 4 bytes — Unix timestamp (time_t is 8 bytes in core 3.x)
     int8_t tPiec;   // 1 byte  — Boiler temperature (-128..127°C)
     int8_t tZas;    // 1 byte  — Supply temperature
     int8_t tPow;    // 1 byte  — Return temperature
 };                  // Total: 7 bytes (packed, no padding)
 ```
 
-Without `__attribute__((packed))`, the compiler would pad this struct to 8 bytes (aligning `time_t` to a 4-byte boundary). Packing saves **1,440 bytes** across the full buffer — a 14% reduction.
+Without `__attribute__((packed))`, the compiler would pad this struct to 8 bytes (aligning `ts` to a 4-byte boundary). Packing saves **1,440 bytes** across the full buffer — a 14% reduction.
 
 **Capacity:** 1440 entries × 7 bytes = 10,080 bytes (~10 KB) = 24 hours at 1-minute resolution.
 
@@ -320,15 +320,16 @@ Line 2: W:45°C  OK          (return + status)
 ### Trend detection
 
 ```cpp
-char getTrendSymbol(float current, float previous) {
-    if (isnan(current) || isnan(previous)) return ' ';       // no trend data
-    if (current > previous + 0.3f) return (char)1;           // ↑ rising
-    if (current < previous - 0.3f) return (char)2;           // ↓ falling
-    return ' ';                                               // stable (±0.3°C)
+char getTrendSymbol(float current, const TrendBuffer &b) {
+    float avg = trendAverage(b);                              // mean of last 30 readings (~60 s)
+    if (isnan(current) || isnan(avg)) return ' ';             // window not full yet
+    if (current > avg + TREND_THRESHOLD) return (char)1;      // ↑ rising
+    if (current < avg - TREND_THRESHOLD) return (char)2;      // ↓ falling
+    return ' ';                                               // stable (±0.4°C)
 }
 ```
 
-The 0.3°C hysteresis prevents flickering from sensor noise (10-bit sensor has ~0.25°C resolution at best).
+Comparing with the ~60 s average instead of the reading from 2 s earlier, with a 0.4°C threshold (above the 0.25°C sensor step), keeps the arrows from flickering on sensor noise. A missing reading (NaN) clears the window.
 
 ### Status indicators (right side of line 2)
 
@@ -498,7 +499,7 @@ The entire history buffer is RAM-only. Any power cycle (even a brief brownout) e
 
 ### Issue: `time_t` overflow (Year 2038)
 
-The ESP8266 uses a 32-bit signed `time_t`. On January 19, 2038 at 03:14:07 UTC, the timestamp will overflow to negative values. History records will show `ts` as a negative number, and the frontend's `new Date(ts * 1000)` will produce `Invalid Date`.
+Resolved: history entries store `ts` as `uint32_t`, which is valid until 2106 (and the ESP8266 Arduino core 3.x `time_t` is 64-bit anyway).
 
 ---
 
