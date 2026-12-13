@@ -47,7 +47,7 @@ describe('fetchStatus', () => {
   });
 
   it('returns parsed status object on success', async () => {
-    const status = { wifi: 'OK', ip: '192.168.1.99', heap: 28000, records: 60, reconnects: 0, silenced: false, sensorErrors: { piec: 0, zasilanie: 0, powrot: 0 } };
+    const status = { wifi: 'OK', ip: '192.168.1.98', heap: 28000, records: 60, reconnects: 0, silenced: false, sensorErrors: { piec: 0, zasilanie: 0, powrot: 0 } };
     fetch.mockResolvedValue(mockJson(status));
     const result = await fetchStatus();
     expect(result).toEqual(status);

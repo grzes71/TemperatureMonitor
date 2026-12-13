@@ -27,7 +27,7 @@ const makeRecords = (piec = 65, zasilanie = 55, powrot = 45) => [
 
 const makeStatus = (overrides = {}) => ({
   wifi: 'OK',
-  ip: '192.168.1.99',
+  ip: '192.168.1.98',
   uptime: '1h 0m',
   heap: 28000,
   records: 1,
@@ -68,7 +68,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('Kocioł')).toBeInTheDocument());
     expect(screen.getByText('Zasilanie')).toBeInTheDocument();
     expect(screen.getByText('Powrót')).toBeInTheDocument();
-    expect(screen.getByText('192.168.1.99')).toBeInTheDocument();
+    expect(screen.getByText('192.168.1.98')).toBeInTheDocument();
   });
 
   it('shows error message when API fails', async () => {

@@ -359,7 +359,7 @@ C2 (100nF)  - filtr wysokich częstotliwości
 
 **Rozwiązania:**
 1. Sprawdź SSID i hasło
-2. Sprawdź czy IP 192.168.1.99 jest wolne
+2. Sprawdź czy IP 192.168.1.98 jest wolne
 3. Sprawdź zasięg WiFi (tylko 2.4GHz!)
 4. Wyłącz filtrowanie MAC w routerze
 
@@ -550,21 +550,21 @@ Data: 2025-01-12
 sensor:
   - platform: rest
     name: "Kotłownia - Piec"
-    resource: "http://192.168.1.99/api/data?n=1"
+    resource: "http://192.168.1.98/api/data?n=1"
     value_template: "{{ value_json[0].piec }}"
     unit_of_measurement: "°C"
     scan_interval: 30
     
   - platform: rest
     name: "Kotłownia - Zasilanie"
-    resource: "http://192.168.1.99/api/data?n=1"
+    resource: "http://192.168.1.98/api/data?n=1"
     value_template: "{{ value_json[0].zasilanie }}"
     unit_of_measurement: "°C"
     scan_interval: 30
     
   - platform: rest
     name: "Kotłownia - Powrót"
-    resource: "http://192.168.1.99/api/data?n=1"
+    resource: "http://192.168.1.98/api/data?n=1"
     value_template: "{{ value_json[0].powrot }}"
     unit_of_measurement: "°C"
     scan_interval: 30
@@ -572,7 +572,7 @@ sensor:
 binary_sensor:
   - platform: rest
     name: "Kotłownia - Alarm"
-    resource: "http://192.168.1.99/api/status"
+    resource: "http://192.168.1.98/api/status"
     value_template: "{{ value_json.silenced == false }}"
     device_class: problem
 
@@ -1051,7 +1051,7 @@ Sketch → Include Library → Manage Libraries
 const char* ssid = "TWOJA_SIEC_WIFI";
 const char* password = "TWOJE_HASLO";
 
-IPAddress local_IP(192, 168, 1, 99);    // Zmień na wolny IP
+IPAddress local_IP(192, 168, 1, 98);    // Zmień na wolny IP
 IPAddress gateway(192, 168, 1, 1);       // Bramka routera
 IPAddress subnet(255, 255, 255, 0);
 IPAddress dns(8, 8, 8, 8);
@@ -1137,7 +1137,7 @@ Typowe adresy LCD: `0x27` lub `0x3F`
    - **Flash Size:** 4MB (FS:2MB OTA:~1019KB)
    - **Port:** COM3 (lub odpowiedni)
 3. Kliknij **Upload**
-4. Po wgraniu otwórz: `http://192.168.1.99`
+4. Po wgraniu otwórz: `http://192.168.1.98`
 
 ---
 
@@ -1145,7 +1145,7 @@ Typowe adresy LCD: `0x27` lub `0x3F`
 
 ### Baza URL
 ```
-http://192.168.1.99
+http://192.168.1.98
 ```
 
 Wszystkie endpointy wspierają **CORS** (`Access-Control-Allow-Origin: *`)
@@ -1184,7 +1184,7 @@ Pobiera ostatnie N rekordów historii (z ring buffera).
 
 **Przykład:**
 ```bash
-curl http://192.168.1.99/api/data?n=10
+curl http://192.168.1.98/api/data?n=10
 ```
 
 ---
@@ -1197,7 +1197,7 @@ Zwraca pełny status systemu.
 ```json
 {
   "wifi": "OK",
-  "ip": "192.168.1.99",
+  "ip": "192.168.1.98",
   "uptime": "5h 23m 45s",
   "heap": 28456,
   "records": 324,
