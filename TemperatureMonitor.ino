@@ -90,6 +90,23 @@ Entry history[MAX_HISTORY];
 int histStart = 0;
 int histCount = 0;
 
+// Typ zdefiniowany przed pierwszą funkcją: Arduino IDE wstawia tam
+// automatyczne prototypy, które go używają.
+// Trend temperatury (strzałki na LCD): bieżący odczyt porównujemy ze średnią
+// z ostatnich TREND_WINDOW odczytów (~60 s przy pomiarze co 2 s). Próg
+// TREND_THRESHOLD jest większy niż szum/krok czujnika (0,25 °C), więc
+// strzałki nie migają losowo. Trend pokazujemy dopiero przy pełnym oknie.
+const int TREND_WINDOW = 30;
+const float TREND_THRESHOLD = 0.4f;
+
+struct TrendBuffer {
+  float values[TREND_WINDOW];
+  int next = 0;
+  int count = 0;
+};
+
+TrendBuffer trendPiec, trendZas, trendPow;
+
 // ====== 4. STATUS / ALARM ======
 // Stan przegrzania z histerezą – aktualizowany w updateAlarm() po każdym pomiarze
 bool overheatActive = false;
@@ -312,21 +329,6 @@ String getWiFiStatusString() {
 }
 
 // ====== 8. POMIARY ======
-
-// Trend temperatury (strzałki na LCD): bieżący odczyt porównujemy ze średnią
-// z ostatnich TREND_WINDOW odczytów (~60 s przy pomiarze co 2 s). Próg
-// TREND_THRESHOLD jest większy niż szum/krok czujnika (0,25 °C), więc
-// strzałki nie migają losowo. Trend pokazujemy dopiero przy pełnym oknie.
-const int TREND_WINDOW = 30;
-const float TREND_THRESHOLD = 0.4f;
-
-struct TrendBuffer {
-  float values[TREND_WINDOW];
-  int next = 0;
-  int count = 0;
-};
-
-TrendBuffer trendPiec, trendZas, trendPow;
 
 // Dodaje odczyt do okna; brak danych (NAN) zeruje okno, żeby po awarii
 // czujnika trend nie był liczony ze starych wartości.
